@@ -1,0 +1,769 @@
+package com.studylock.app.ui.screens
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.graphics.drawable.toBitmap
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.studylock.app.data.StudyTaskEntity
+import com.studylock.app.domain.PermissionHelper
+import com.studylock.app.domain.PermissionStatus
+import com.studylock.app.service.FocusPhase
+import com.studylock.app.ui.StudyLockViewModel
+import kotlinx.coroutines.delay
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FocusScreen(
+    viewModel: StudyLockViewModel,
+    onRequestNotificationPermission: () -> Unit
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    val settings by viewModel.focusSettings.collectAsStateWithLifecycle()
+    val session by viewModel.focusSession.collectAsStateWithLifecycle()
+    val todayTasks by viewModel.tasksForSelectedDate.collectAsStateWithLifecycle()
+    val selectedTaskId by viewModel.selectedFocusTaskId.collectAsStateWithLifecycle()
+    val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
+
+    var permissionStatus by remember { mutableStateOf(PermissionHelper.checkStatus(context)) }
+    var showPermissionWizard by remember { mutableStateOf(false) }
+    var showWhitelistDialog by remember { mutableStateOf(false) }
+    var showCustomTimeDialog by remember { mutableStateOf(false) }
+    var showStrictExitDialog by remember { mutableStateOf(false) }
+
+    // Refresh permissions whenever returning from Android Settings
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                permissionStatus = PermissionHelper.checkStatus(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val linkedTask: StudyTaskEntity? = remember(todayTasks, selectedTaskId) {
+        todayTasks.firstOrNull { it.id == selectedTaskId }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("专注锁机", fontWeight = FontWeight.Bold) },
+                actions = {
+                    TextButton(onClick = { showPermissionWizard = true }) {
+                        Icon(
+                            imageVector = if (permissionStatus.allCoreGranted) Icons.Default.Security else Icons.Default.Warning,
+                            contentDescription = null,
+                            tint = if (permissionStatus.allCoreGranted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (permissionStatus.allCoreGranted) "权限就绪" else "配置权限")
+                    }
+                }
+            )
+        }
+    ) { innerPadding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // 1. Permission Warning Banner if any core permission missing
+            if (!permissionStatus.allCoreGranted) {
+                item(key = "perm_banner") {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showPermissionWizard = true }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.onErrorContainer)
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "应用锁权限尚未全部开启",
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                                Text(
+                                    "点击打开权限向导（含 vivo / OriginOS 专属防杀配置）",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. Big Circular Timer Card
+            item(key = "timer_card") {
+                ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        val phaseLabel = when (session.phase) {
+                            FocusPhase.STUDYING -> "🔒 专注锁机中（白名单外已拦截）"
+                            FocusPhase.BREAKING -> "☕ 休息倒计时（应用锁已解除）"
+                            FocusPhase.IDLE -> "准备开始新一轮专注"
+                        }
+                        Text(
+                            text = phaseLabel,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (session.phase == FocusPhase.BREAKING) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
+                        )
+
+                        Spacer(Modifier.height(20.dp))
+
+                        val ringColor = when (session.phase) {
+                            FocusPhase.STUDYING -> MaterialTheme.colorScheme.primary
+                            FocusPhase.BREAKING -> MaterialTheme.colorScheme.tertiary
+                            FocusPhase.IDLE -> MaterialTheme.colorScheme.outline
+                        }
+                        val trackColor = MaterialTheme.colorScheme.surfaceVariant
+
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.size(220.dp)
+                        ) {
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                drawArc(
+                                    color = trackColor,
+                                    startAngle = -90f,
+                                    sweepAngle = 360f,
+                                    useCenter = false,
+                                    style = Stroke(width = 14.dp.toPx(), cap = StrokeCap.Round)
+                                )
+                                drawArc(
+                                    color = ringColor,
+                                    startAngle = -90f,
+                                    sweepAngle = 360f * session.progress,
+                                    useCenter = false,
+                                    style = Stroke(width = 14.dp.toPx(), cap = StrokeCap.Round)
+                                )
+                            }
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    text = session.formattedRemaining,
+                                    fontSize = 46.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                val activeTaskText = when {
+                                    session.phase != FocusPhase.IDLE && session.linkedTaskTitle.isNotBlank() ->
+                                        "[${session.linkedSubjectName}] ${session.linkedTaskTitle}"
+                                    linkedTask != null -> "[${linkedTask.subjectName}] ${linkedTask.title}"
+                                    else -> "自由专注模式"
+                                }
+                                Text(
+                                    text = activeTaskText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.height(22.dp))
+
+                        when (session.phase) {
+                            FocusPhase.IDLE -> {
+                                Button(
+                                    onClick = {
+                                        permissionStatus = PermissionHelper.checkStatus(context)
+                                        if (!permissionStatus.allCoreGranted) {
+                                            showPermissionWizard = true
+                                        } else {
+                                            viewModel.startFocusSession(linkedTask)
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(50.dp)
+                                ) {
+                                    Icon(Icons.Default.PlayArrow, contentDescription = null)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("开始专注并锁机（${settings.studyMinutes} 分钟）", fontSize = 16.sp)
+                                }
+                            }
+                            FocusPhase.STUDYING -> {
+                                Button(
+                                    onClick = {
+                                        if (session.strictMode) {
+                                            showStrictExitDialog = true
+                                        } else {
+                                            viewModel.stopFocusSession()
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.error
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                ) {
+                                    Icon(Icons.Default.Stop, contentDescription = null)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(if (session.strictMode) "提前解锁退出（严格模式）" else "结束本轮专注")
+                                }
+                            }
+                            FocusPhase.BREAKING -> {
+                                FilledTonalButton(
+                                    onClick = { viewModel.skipBreak() },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                ) {
+                                    Text("跳过休息，返回准备下一轮")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. Linked Task Selector (only editable when IDLE)
+            if (session.phase == FocusPhase.IDLE) {
+                item(key = "task_selector") {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Text("关联今日复习任务（专注结束自动累加时长）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.height(8.dp))
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                item {
+                                    FilterChip(
+                                        selected = selectedTaskId == null,
+                                        onClick = { viewModel.selectFocusTask(null) },
+                                        label = { Text("自由专注") }
+                                    )
+                                }
+                                items(todayTasks, key = { it.id }) { t ->
+                                    FilterChip(
+                                        selected = selectedTaskId == t.id,
+                                        onClick = { viewModel.selectFocusTask(t.id) },
+                                        label = {
+                                            Text(
+                                                "${t.subjectName}: ${t.title.take(14)}",
+                                                maxLines = 1
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 4. Study & Break Duration Settings
+                item(key = "duration_settings") {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("学习 / 休息时长", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                TextButton(onClick = { showCustomTimeDialog = true }) {
+                                    Text("自定义")
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(25, 45, 50, 60).forEach { min ->
+                                    FilterChip(
+                                        selected = settings.studyMinutes == min,
+                                        onClick = { viewModel.updateTimerDurations(min, settings.breakMinutes) },
+                                        label = { Text("${min}分") }
+                                    )
+                                }
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text("休息：", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                listOf(5, 10, 15).forEach { min ->
+                                    FilterChip(
+                                        selected = settings.breakMinutes == min,
+                                        onClick = { viewModel.updateTimerDurations(settings.studyMinutes, min) },
+                                        label = { Text("${min}分") }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 5. Whitelist & Strict Mode Settings
+            item(key = "lock_settings") {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("严格防误触模式", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "开启后需长按 5 秒或输入确认短语才可提前退出，且已专注分钟数仍会累加",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = settings.strictMode,
+                                enabled = session.phase == FocusPhase.IDLE,
+                                onCheckedChange = { viewModel.updateStrictMode(it) }
+                            )
+                        }
+                        HorizontalDivider()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    viewModel.loadInstalledApps()
+                                    showWhitelistDialog = true
+                                }
+                                .padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.Apps, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                Spacer(Modifier.width(10.dp))
+                                Column {
+                                    Text("允许使用的应用（白名单）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        "已选 ${settings.whitelistedPackages.size} 个应用（电话/桌面/设置已默认保护）",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Text("配置", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Permission Wizard Dialog (with vivo / OriginOS guidance)
+    if (showPermissionWizard) {
+        PermissionWizardDialog(
+            status = permissionStatus,
+            onDismiss = { showPermissionWizard = false },
+            onRequestNotification = {
+                onRequestNotificationPermission()
+                permissionStatus = PermissionHelper.checkStatus(context)
+            },
+            onOpenUsage = { PermissionHelper.openUsageAccessSettings(context) },
+            onOpenOverlay = { PermissionHelper.openOverlaySettings(context) },
+            onOpenBattery = { PermissionHelper.openBatteryOptimizationSettings(context) },
+            onOpenVivoAppDetails = { PermissionHelper.openAppDetailsSettings(context) }
+        )
+    }
+
+    // Whitelist Picker Dialog
+    if (showWhitelistDialog) {
+        WhitelistAppsDialog(
+            apps = installedApps,
+            selectedPackages = settings.whitelistedPackages,
+            onToggle = { viewModel.toggleWhitelistPackage(it) },
+            onDismiss = { showWhitelistDialog = false }
+        )
+    }
+
+    // Custom Duration Dialog
+    if (showCustomTimeDialog) {
+        var studyText by remember { mutableStateOf(settings.studyMinutes.toString()) }
+        var breakText by remember { mutableStateOf(settings.breakMinutes.toString()) }
+        AlertDialog(
+            onDismissRequest = { showCustomTimeDialog = false },
+            title = { Text("自定义专注与休息时长") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = studyText,
+                        onValueChange = { studyText = it.filter { c -> c.isDigit() } },
+                        label = { Text("学习时长（1–240 分钟）") },
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = breakText,
+                        onValueChange = { breakText = it.filter { c -> c.isDigit() } },
+                        label = { Text("休息时长（1–60 分钟）") },
+                        singleLine = true
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val s = studyText.toIntOrNull() ?: settings.studyMinutes
+                    val b = breakText.toIntOrNull() ?: settings.breakMinutes
+                    viewModel.updateTimerDurations(s, b)
+                    showCustomTimeDialog = false
+                }) { Text("确定") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCustomTimeDialog = false }) { Text("取消") }
+            }
+        )
+    }
+
+    // Strict Exit Dialog (5-second hold OR confirmation phrase)
+    if (showStrictExitDialog) {
+        StrictExitDialog(
+            phrase = settings.strictPhrase,
+            elapsedSeconds = session.elapsedStudySeconds,
+            onDismiss = { showStrictExitDialog = false },
+            onConfirmExit = {
+                showStrictExitDialog = false
+                viewModel.stopFocusSession()
+            }
+        )
+    }
+}
+
+@Composable
+private fun PermissionWizardDialog(
+    status: PermissionStatus,
+    onDismiss: () -> Unit,
+    onRequestNotification: () -> Unit,
+    onOpenUsage: () -> Unit,
+    onOpenOverlay: () -> Unit,
+    onOpenBattery: () -> Unit,
+    onOpenVivoAppDetails: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("应用锁权限配置向导") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                PermissionRow("1. 使用情况访问权限（必需）", status.usageStatsGranted, onOpenUsage)
+                PermissionRow("2. 悬浮窗 / 上层显示（必需）", status.overlayGranted, onOpenOverlay)
+                PermissionRow("3. 通知权限（必需，常驻倒计时）", status.notificationGranted, onRequestNotification)
+                PermissionRow("4. 忽略电池优化（推荐防杀）", status.batteryOptimizationIgnored, onOpenBattery)
+
+                HorizontalDivider()
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            "国产手机（vivo / 小米 / 华为 / OPPO）防杀提示",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        Text(
+                            "请点下方按钮进入应用详情页，确认开启：\n① 权限 → 勾选「悬浮窗」和「后台弹出界面」\n② 耗电/电池管理 → 选择「允许后台高耗电 / 无限制」与「自启动」",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        TextButton(onClick = onOpenVivoAppDetails) {
+                            Text("一键打开本应用详情页 →")
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onDismiss) { Text("完成") }
+        }
+    )
+}
+
+@Composable
+private fun PermissionRow(
+    label: String,
+    granted: Boolean,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+            Icon(
+                imageVector = if (granted) Icons.Default.CheckCircle else Icons.Default.Lock,
+                contentDescription = null,
+                tint = if (granted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(label, style = MaterialTheme.typography.bodySmall)
+        }
+        Text(
+            text = if (granted) "已开启" else "去开启",
+            style = MaterialTheme.typography.labelMedium,
+            color = if (granted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+            fontWeight = FontWeight.SemiBold
+        )
+    }
+}
+
+@Composable
+private fun WhitelistAppsDialog(
+    apps: List<com.studylock.app.ui.InstalledAppInfo>,
+    selectedPackages: Set<String>,
+    onToggle: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(apps, query) {
+        if (query.isBlank()) apps
+        else apps.filter {
+            it.label.contains(query, ignoreCase = true) ||
+                it.packageName.contains(query, ignoreCase = true)
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("学习期间允许打开的应用") },
+        text = {
+            Column(modifier = Modifier.height(420.dp)) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("搜索 WPS / PDF / 词典 / 微信…") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                if (apps.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("正在读取已安装应用列表…")
+                    }
+                } else {
+                    LazyColumn(modifier = Modifier.fillMaxSize()) {
+                        items(filtered, key = { it.packageName }) { app ->
+                            val checked = selectedPackages.contains(app.packageName)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onToggle(app.packageName) }
+                                    .padding(vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val bmp = remember(app.packageName) {
+                                    runCatching { app.icon?.toBitmap(64, 64)?.asImageBitmap() }.getOrNull()
+                                }
+                                if (bmp != null) {
+                                    Image(
+                                        bitmap = bmp,
+                                        contentDescription = app.label,
+                                        modifier = Modifier.size(32.dp)
+                                    )
+                                } else {
+                                    Icon(Icons.Default.Apps, contentDescription = null, modifier = Modifier.size(32.dp))
+                                }
+                                Spacer(Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(app.label, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(app.packageName, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                }
+                                Checkbox(checked = checked, onCheckedChange = { onToggle(app.packageName) })
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onDismiss) { Text("确定") }
+        }
+    )
+}
+
+@Composable
+private fun StrictExitDialog(
+    phrase: String,
+    elapsedSeconds: Int,
+    onDismiss: () -> Unit,
+    onConfirmExit: () -> Unit
+) {
+    var inputPhrase by remember { mutableStateOf("") }
+    var isHolding by remember { mutableStateOf(false) }
+    var holdProgress by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(isHolding) {
+        if (isHolding) {
+            val steps = 50 // 5 seconds (50 * 100ms)
+            for (i in 1..steps) {
+                if (!isHolding) break
+                delay(100L)
+                holdProgress = i / steps.toFloat()
+            }
+            if (isHolding && holdProgress >= 1f) {
+                onConfirmExit()
+            }
+        } else {
+            holdProgress = 0f
+        }
+    }
+
+    val elapsedMin = elapsedSeconds / 60
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("严格模式 · 确认提前结束？") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    "本轮已专注 $elapsedMin 分钟，提前结束仍会把已专注时长累加到关联任务中。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                // Way 1: Hold for 5 seconds
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .pointerInput(Unit) {
+                            detectTapGestures(
+                                onPress = {
+                                    isHolding = true
+                                    tryAwaitRelease()
+                                    isHolding = false
+                                }
+                            )
+                        }
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            if (isHolding) "继续按住… ${(holdProgress * 100).toInt()}%" else "方式一：长按此处 5 秒解锁退出",
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                        if (holdProgress > 0f) {
+                            Spacer(Modifier.height(8.dp))
+                            LinearProgressIndicator(
+                                progress = { holdProgress },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+
+                // Way 2: Type confirmation phrase
+                OutlinedTextField(
+                    value = inputPhrase,
+                    onValueChange = { inputPhrase = it },
+                    label = { Text("方式二：输入「$phrase」") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = inputPhrase.trim() == phrase,
+                onClick = onConfirmExit
+            ) {
+                Text("确认退出")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("继续学习") }
+        }
+    )
+}
