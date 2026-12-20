@@ -1,5 +1,8 @@
 package com.studylock.app.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -24,6 +27,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Stop
@@ -75,6 +80,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.studylock.app.data.AlertMode
 import com.studylock.app.data.StudyTaskEntity
 import com.studylock.app.domain.PermissionHelper
 import com.studylock.app.domain.PermissionStatus
@@ -93,9 +99,19 @@ fun FocusScreen(
 
     val settings by viewModel.focusSettings.collectAsStateWithLifecycle()
     val session by viewModel.focusSession.collectAsStateWithLifecycle()
+    val isAlerting by viewModel.isAlerting.collectAsStateWithLifecycle()
+    val isPreviewingRingtone by viewModel.isPreviewingRingtone.collectAsStateWithLifecycle()
     val todayTasks by viewModel.tasksForSelectedDate.collectAsStateWithLifecycle()
     val selectedTaskId by viewModel.selectedFocusTaskId.collectAsStateWithLifecycle()
     val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
+
+    val audioPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            viewModel.importCustomRingtone(uri)
+        }
+    }
 
     var permissionStatus by remember { mutableStateOf(PermissionHelper.checkStatus(context)) }
     var showPermissionWizard by remember { mutableStateOf(false) }
@@ -153,6 +169,23 @@ fun FocusScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            // 0. Active Alerting Banner (tap to stop continuous alarm or song)
+            if (isAlerting) {
+                item(key = "active_alert_banner") {
+                    Button(
+                        onClick = { viewModel.dismissActiveAlert() },
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                    ) {
+                        Icon(Icons.Default.NotificationsActive, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("提醒正在播放 · 点击立即关闭铃声/震动", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
             // 1. Permission Warning Banner if any core permission missing
             if (!permissionStatus.allCoreGranted) {
                 item(key = "perm_banner") {
@@ -389,7 +422,70 @@ fun FocusScreen(
                 }
             }
 
-            // 5. Whitelist & Strict Mode Settings
+            // 5. Alert Mode & Custom Ringtone Song Card
+            item(key = "alert_settings") {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("结束提醒方式", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(AlertMode.all, key = { it.first }) { (modeKey, modeLabel) ->
+                                FilterChip(
+                                    selected = settings.alertMode == modeKey,
+                                    onClick = { viewModel.updateAlertMode(modeKey) },
+                                    label = { Text(modeLabel) }
+                                )
+                            }
+                        }
+
+                        if (AlertMode.usesSound(settings.alertMode)) {
+                            HorizontalDivider()
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(
+                                    Icons.Default.MusicNote,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("提醒铃声 / 歌曲", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        text = settings.customRingtoneName.ifBlank { "系统默认铃声（支持导入本地歌曲 MP3/M4A/WAV）" },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilledTonalButton(
+                                    onClick = { audioPicker.launch(arrayOf("audio/*")) },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Text("导入歌曲")
+                                }
+                                OutlinedButton(
+                                    onClick = { viewModel.togglePreviewRingtone() },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Text(if (isPreviewingRingtone) "停止试听" else "试听")
+                                }
+                                if (settings.customRingtonePath.isNotBlank()) {
+                                    TextButton(onClick = { viewModel.resetDefaultRingtone() }) {
+                                        Text("恢复默认")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 6. Whitelist & Strict Mode Settings
             item(key = "lock_settings") {
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

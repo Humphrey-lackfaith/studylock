@@ -24,6 +24,7 @@ import androidx.core.app.NotificationCompat
 import com.studylock.app.MainActivity
 import com.studylock.app.R
 import com.studylock.app.StudyLockApplication
+import com.studylock.app.data.AlertMode
 import com.studylock.app.data.AppPreferences
 import com.studylock.app.data.StudyLockDatabase
 import com.studylock.app.domain.PermissionHelper
@@ -44,6 +45,7 @@ class FocusTimerService : Service() {
         const val ACTION_STOP = "com.studylock.app.action.STOP_FOCUS"
         const val ACTION_SKIP_BREAK = "com.studylock.app.action.SKIP_BREAK"
         const val ACTION_SYNC_TIMER = "com.studylock.app.action.SYNC_TIMER"
+        const val ACTION_DISMISS_ALERT = "com.studylock.app.action.DISMISS_ALERT"
 
         const val EXTRA_TASK_ID = "extra_task_id"
         const val EXTRA_SUBJECT_NAME = "extra_subject_name"
@@ -108,6 +110,8 @@ class FocusTimerService : Service() {
     private lateinit var powerManager: PowerManager
 
     private var cachedWhitelist: Set<String> = emptySet()
+    private var cachedAlertMode: String = AlertMode.STRONG_VIBRATE
+    private var cachedCustomRingtonePath: String = ""
     private var cachedSystemSafePackages: Set<String> = emptySet()
     private var lastKnownForegroundPkg: String? = null
     private var studyMinutesCommitted: Boolean = false
@@ -156,6 +160,8 @@ class FocusTimerService : Service() {
         serviceScope.launch {
             prefs.settingsFlow.collect { settings ->
                 cachedWhitelist = settings.whitelistedPackages
+                cachedAlertMode = settings.alertMode
+                cachedCustomRingtonePath = settings.customRingtonePath
             }
         }
     }
@@ -180,7 +186,12 @@ class FocusTimerService : Service() {
                 stopAndRecordElapsed()
             }
             ACTION_SKIP_BREAK -> {
+                AlertSoundManager.stopAll()
                 finishAndStopService()
+            }
+            ACTION_DISMISS_ALERT -> {
+                AlertSoundManager.stopAll()
+                notificationManager.cancel(NOTIFICATION_ID_ALERT)
             }
         }
         return START_NOT_STICKY
@@ -276,7 +287,7 @@ class FocusTimerService : Service() {
                 val updated = FocusSessionManager.state.value
 
                 if (remainingMs <= 0L) {
-                    vibrateAlert()
+                    triggerConfiguredAlert()
                     postPhaseAlert(
                         title = "休息结束，准备下一轮！",
                         body = "点击返回 StudyLock 继续你的期末复习计划。"
@@ -297,7 +308,7 @@ class FocusTimerService : Service() {
     private fun transitionToBreak(previous: FocusSessionState, overdueMs: Long = 0L) {
         monitorJob?.cancel()
         overlayManager.dismiss()
-        vibrateAlert()
+        triggerConfiguredAlert()
 
         val breakSec = previous.breakDurationMinutes * 60
         val breakTotalMs = breakSec * 1000L
@@ -608,30 +619,37 @@ class FocusTimerService : Service() {
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val notif = NotificationCompat.Builder(this, StudyLockApplication.CHANNEL_ALERTS)
+        val dismissIntent = Intent(this, FocusTimerService::class.java).apply {
+            action = ACTION_DISMISS_ALERT
+        }
+        val dismissPi = PendingIntent.getService(
+            this,
+            2,
+            dismissIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val builder = NotificationCompat.Builder(this, StudyLockApplication.CHANNEL_ALERTS)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
             .setContentText(body)
             .setAutoCancel(true)
             .setContentIntent(pi)
+            .setDeleteIntent(dismissPi)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .build()
-        notificationManager.notify(NOTIFICATION_ID_ALERT, notif)
+
+        if (AlertMode.usesSound(cachedAlertMode)) {
+            builder.addAction(0, "停止提醒", dismissPi)
+        }
+        notificationManager.notify(NOTIFICATION_ID_ALERT, builder.build())
     }
 
-    private fun vibrateAlert() {
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
-                vm.defaultVibrator.vibrate(
-                    VibrationEffect.createWaveform(longArrayOf(0, 300, 150, 300), -1)
-                )
-            } else {
-                @Suppress("DEPRECATION")
-                val v = getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
-                v.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 300, 150, 300), -1))
-            }
-        }
+    private fun triggerConfiguredAlert() {
+        AlertSoundManager.triggerPhaseAlert(
+            context = this,
+            alertMode = cachedAlertMode,
+            customRingtonePath = cachedCustomRingtonePath
+        )
     }
 
     override fun onDestroy() {

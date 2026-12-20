@@ -4,6 +4,9 @@ import android.app.Application
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
+import android.net.Uri
+import android.provider.OpenableColumns
+import java.io.File
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.studylock.app.data.AppPreferences
@@ -20,6 +23,7 @@ import com.studylock.app.domain.ExportRange
 import com.studylock.app.domain.ExportResult
 import com.studylock.app.domain.MarkdownPlanParser
 import com.studylock.app.domain.ReportExporter
+import com.studylock.app.service.AlertSoundManager
 import com.studylock.app.service.FocusPhase
 import com.studylock.app.service.FocusSessionManager
 import com.studylock.app.service.FocusSessionState
@@ -86,6 +90,8 @@ class StudyLockViewModel(application: Application) : AndroidViewModel(applicatio
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), FocusSettings())
 
     val focusSession: StateFlow<FocusSessionState> = FocusSessionManager.state
+    val isAlerting: StateFlow<Boolean> = AlertSoundManager.isAlerting
+    val isPreviewingRingtone: StateFlow<Boolean> = AlertSoundManager.isPreviewing
 
     init {
         viewModelScope.launch {
@@ -310,6 +316,63 @@ class StudyLockViewModel(application: Application) : AndroidViewModel(applicatio
                 FocusSessionManager.update { it.copy(strictMode = enabled) }
             }
         }
+    }
+
+    fun updateAlertMode(mode: String) {
+        viewModelScope.launch {
+            prefs.updateAlertMode(mode)
+        }
+    }
+
+    fun importCustomRingtone(uri: Uri) {
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    var displayName = "自定义歌曲"
+                    app.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                        val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (nameIdx >= 0 && cursor.moveToFirst()) {
+                            cursor.getString(nameIdx)?.takeIf { it.isNotBlank() }?.let { displayName = it }
+                        }
+                    }
+                    val dir = File(app.filesDir, "ringtones").apply { mkdirs() }
+                    // Clean previous imported ringtone files
+                    dir.listFiles()?.forEach { it.delete() }
+                    val ext = displayName.substringAfterLast('.', "mp3").take(8)
+                    val target = File(dir, "custom_ringtone.$ext")
+                    app.contentResolver.openInputStream(uri)?.use { input ->
+                        target.outputStream().use { output -> input.copyTo(output) }
+                    } ?: error("无法读取所选音频文件")
+                    prefs.updateCustomRingtone(target.absolutePath, displayName)
+                    displayName
+                }
+            }.onSuccess { name ->
+                _toastMessages.tryEmit("已导入提醒歌曲：$name")
+            }.onFailure { err ->
+                _toastMessages.tryEmit("导入歌曲失败：${err.localizedMessage}")
+            }
+        }
+    }
+
+    fun resetDefaultRingtone() {
+        viewModelScope.launch {
+            AlertSoundManager.stopAll()
+            prefs.clearCustomRingtone()
+            _toastMessages.tryEmit("已恢复为系统默认铃声")
+        }
+    }
+
+    fun togglePreviewRingtone() {
+        if (AlertSoundManager.isPreviewing.value) {
+            AlertSoundManager.stopAll()
+        } else {
+            AlertSoundManager.startPreview(getApplication(), focusSettings.value.customRingtonePath)
+        }
+    }
+
+    fun dismissActiveAlert() {
+        AlertSoundManager.stopAll()
     }
 
     fun toggleWhitelistPackage(pkg: String) {

@@ -11,9 +11,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -66,7 +71,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -90,6 +99,8 @@ fun TodayScreen(
     onGoToFocus: (StudyTaskEntity) -> Unit
 ) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val selectedDate by viewModel.selectedDate.collectAsStateWithLifecycle()
     val tasks by viewModel.tasksForSelectedDate.collectAsStateWithLifecycle()
     val subjects by viewModel.subjects.collectAsStateWithLifecycle()
@@ -289,6 +300,13 @@ fun TodayScreen(
                             label = { Text("精力状态 / 今日得失 / 需要调整的地方") },
                             minLines = 2,
                             maxLines = 4,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(
+                                onDone = {
+                                    focusManager.clearFocus()
+                                    keyboardController?.hide()
+                                }
+                            ),
                             modifier = Modifier.fillMaxWidth()
                         )
                         Spacer(Modifier.height(10.dp))
@@ -302,6 +320,16 @@ fun TodayScreen(
                                 onValueChange = { tomorrowHoursDraft = it },
                                 label = { Text("明日可用时长(h)") },
                                 singleLine = true,
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Decimal,
+                                    imeAction = ImeAction.Done
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onDone = {
+                                        focusManager.clearFocus()
+                                        keyboardController?.hide()
+                                    }
+                                ),
                                 modifier = Modifier.weight(1f)
                             )
                             Button(
@@ -765,10 +793,36 @@ private fun TaskDetailSheet(
     var notes by remember { mutableStateOf(task.notes) }
     var selectedSubject by remember { mutableStateOf(task.subjectName) }
 
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val dismissKeyboard: () -> Unit = {
+        focusManager.clearFocus()
+        keyboardController?.hide()
+    }
+    val doSave: () -> Unit = {
+        dismissKeyboard()
+        val cleanDetails = details.trim()
+        val shortTitle = if (cleanDetails.length > 68) cleanDetails.take(67) + "…" else cleanDetails
+        onSave(
+            task.copy(
+                subjectName = selectedSubject,
+                title = shortTitle.ifBlank { task.title },
+                details = cleanDetails,
+                plannedMinutes = plannedMinutesText.toIntOrNull()?.coerceAtLeast(5) ?: task.plannedMinutes,
+                actualMinutes = actualMinutesText.toIntOrNull()?.coerceAtLeast(0) ?: task.actualMinutes,
+                status = status,
+                mastery = mastery,
+                notes = notes.trim()
+            )
+        )
+    }
+
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .imePadding()
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -778,8 +832,13 @@ private fun TaskDetailSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("任务打卡与编辑", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                IconButton(onClick = onDelete) {
-                    Icon(Icons.Default.Delete, contentDescription = "删除", tint = MaterialTheme.colorScheme.error)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = doSave) {
+                        Text("保存", fontWeight = FontWeight.Bold)
+                    }
+                    IconButton(onClick = onDelete) {
+                        Icon(Icons.Default.Delete, contentDescription = "删除", tint = MaterialTheme.colorScheme.error)
+                    }
                 }
             }
 
@@ -829,6 +888,11 @@ private fun TaskDetailSheet(
                     onValueChange = { plannedMinutesText = it.filter { ch -> ch.isDigit() } },
                     label = { Text("计划时长(分钟)") },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Number,
+                        imeAction = ImeAction.Done
+                    ),
+                    keyboardActions = KeyboardActions(onDone = { dismissKeyboard() }),
                     modifier = Modifier.weight(1f)
                 )
                 OutlinedTextField(
@@ -836,6 +900,11 @@ private fun TaskDetailSheet(
                     onValueChange = { actualMinutesText = it.filter { ch -> ch.isDigit() } },
                     label = { Text("实际投入(分钟)") },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Number,
+                        imeAction = ImeAction.Done
+                    ),
+                    keyboardActions = KeyboardActions(onDone = { dismissKeyboard() }),
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -846,6 +915,8 @@ private fun TaskDetailSheet(
                 label = { Text("复习内容与起止页码") },
                 minLines = 2,
                 maxLines = 4,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { dismissKeyboard() }),
                 modifier = Modifier.fillMaxWidth()
             )
 
@@ -855,6 +926,8 @@ private fun TaskDetailSheet(
                 label = { Text("卡壳点 / 备注（如：某章公式不熟、多选题易错）") },
                 minLines = 2,
                 maxLines = 3,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { dismissKeyboard() }),
                 modifier = Modifier.fillMaxWidth()
             )
 
@@ -866,24 +939,7 @@ private fun TaskDetailSheet(
             ) {
                 OutlinedButton(onClick = onDismiss) { Text("取消") }
                 Spacer(Modifier.width(10.dp))
-                Button(
-                    onClick = {
-                        val cleanDetails = details.trim()
-                        val shortTitle = if (cleanDetails.length > 68) cleanDetails.take(67) + "…" else cleanDetails
-                        onSave(
-                            task.copy(
-                                subjectName = selectedSubject,
-                                title = shortTitle.ifBlank { task.title },
-                                details = cleanDetails,
-                                plannedMinutes = plannedMinutesText.toIntOrNull()?.coerceAtLeast(5) ?: task.plannedMinutes,
-                                actualMinutes = actualMinutesText.toIntOrNull()?.coerceAtLeast(0) ?: task.actualMinutes,
-                                status = status,
-                                mastery = mastery,
-                                notes = notes.trim()
-                            )
-                        )
-                    }
-                ) {
+                Button(onClick = doSave) {
                     Text("保存")
                 }
             }
@@ -929,6 +985,7 @@ private fun CreateTaskDialog(
                     label = { Text("任务内容与页码") },
                     minLines = 2,
                     maxLines = 4,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     modifier = Modifier.fillMaxWidth()
                 )
             }
