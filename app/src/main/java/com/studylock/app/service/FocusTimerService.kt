@@ -1,16 +1,21 @@
 package com.studylock.app.service
 
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -30,6 +35,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlin.math.ceil
 
 class FocusTimerService : Service() {
 
@@ -37,6 +43,7 @@ class FocusTimerService : Service() {
         const val ACTION_START = "com.studylock.app.action.START_FOCUS"
         const val ACTION_STOP = "com.studylock.app.action.STOP_FOCUS"
         const val ACTION_SKIP_BREAK = "com.studylock.app.action.SKIP_BREAK"
+        const val ACTION_SYNC_TIMER = "com.studylock.app.action.SYNC_TIMER"
 
         const val EXTRA_TASK_ID = "extra_task_id"
         const val EXTRA_SUBJECT_NAME = "extra_subject_name"
@@ -47,6 +54,7 @@ class FocusTimerService : Service() {
 
         private const val NOTIFICATION_ID_ONGOING = 1001
         private const val NOTIFICATION_ID_ALERT = 1002
+        private const val REQUEST_CODE_ALARM = 2001
 
         fun startFocus(
             context: Context,
@@ -96,11 +104,33 @@ class FocusTimerService : Service() {
     private lateinit var prefs: AppPreferences
     private lateinit var overlayManager: LockOverlayManager
     private lateinit var notificationManager: NotificationManager
+    private lateinit var alarmManager: AlarmManager
+    private lateinit var powerManager: PowerManager
 
     private var cachedWhitelist: Set<String> = emptySet()
     private var cachedSystemSafePackages: Set<String> = emptySet()
     private var lastKnownForegroundPkg: String? = null
     private var studyMinutesCommitted: Boolean = false
+
+    // Monotonic hardware clock anchors (keep counting accurately during screen-off / Doze)
+    @Volatile
+    private var phaseStartElapsedMs: Long = 0L
+
+    @Volatile
+    private var phaseEndElapsedMs: Long = 0L
+
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                    serviceScope.launch { syncTimerWithRealtime() }
+                }
+                Intent.ACTION_SCREEN_OFF -> {
+                    overlayManager.dismiss()
+                }
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -108,7 +138,20 @@ class FocusTimerService : Service() {
         prefs = AppPreferences(this)
         overlayManager = LockOverlayManager(this)
         notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        alarmManager = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
         cachedSystemSafePackages = resolveSystemSafePackages()
+
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(screenReceiver, filter, RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(screenReceiver, filter)
+        }
 
         serviceScope.launch {
             prefs.settingsFlow.collect { settings ->
@@ -130,6 +173,9 @@ class FocusTimerService : Service() {
 
                 startStudySession(taskId, subjectName, taskTitle, studyMinutes, breakMinutes, strictMode)
             }
+            ACTION_SYNC_TIMER -> {
+                serviceScope.launch { syncTimerWithRealtime() }
+            }
             ACTION_STOP -> {
                 stopAndRecordElapsed()
             }
@@ -150,11 +196,16 @@ class FocusTimerService : Service() {
     ) {
         timerJob?.cancel()
         monitorJob?.cancel()
+        cancelPhaseAlarm()
         overlayManager.dismiss()
         studyMinutesCommitted = false
         lastKnownForegroundPkg = packageName
 
         val totalSec = studyMinutes * 60
+        val nowElapsed = SystemClock.elapsedRealtime()
+        phaseStartElapsedMs = nowElapsed
+        phaseEndElapsedMs = nowElapsed + totalSec * 1000L
+
         FocusSessionManager.update {
             FocusSessionState(
                 phase = FocusPhase.STUDYING,
@@ -170,6 +221,7 @@ class FocusTimerService : Service() {
             )
         }
 
+        schedulePhaseEndAlarm(phaseEndElapsedMs)
         startForeground(NOTIFICATION_ID_ONGOING, buildOngoingNotification(FocusSessionManager.state.value))
         startCountdownLoop()
         startAppLockMonitor()
@@ -180,59 +232,101 @@ class FocusTimerService : Service() {
         timerJob = serviceScope.launch {
             while (isActive) {
                 delay(1000L)
-                val current = FocusSessionManager.state.value
-                when (current.phase) {
-                    FocusPhase.STUDYING -> {
-                        val nextRem = (current.remainingSeconds - 1).coerceAtLeast(0)
-                        val nextElapsed = current.elapsedStudySeconds + 1
-                        FocusSessionManager.update {
-                            it.copy(remainingSeconds = nextRem, elapsedStudySeconds = nextElapsed)
-                        }
-                        val updated = FocusSessionManager.state.value
-                        notificationManager.notify(NOTIFICATION_ID_ONGOING, buildOngoingNotification(updated))
-                        overlayManager.updateCountdown(updated.formattedRemaining)
-
-                        if (nextRem <= 0) {
-                            commitStudyMinutesIfNeeded(updated.linkedTaskId, updated.elapsedStudySeconds)
-                            transitionToBreak(updated)
-                        }
-                    }
-                    FocusPhase.BREAKING -> {
-                        val nextRem = (current.remainingSeconds - 1).coerceAtLeast(0)
-                        FocusSessionManager.update { it.copy(remainingSeconds = nextRem) }
-                        val updated = FocusSessionManager.state.value
-                        notificationManager.notify(NOTIFICATION_ID_ONGOING, buildOngoingNotification(updated))
-
-                        if (nextRem <= 0) {
-                            vibrateAlert()
-                            postPhaseAlert(
-                                title = "休息结束，准备下一轮！",
-                                body = "点击返回 StudyLock 继续你的期末复习计划。"
-                            )
-                            finishAndStopService()
-                            break
-                        }
-                    }
-                    FocusPhase.IDLE -> break
-                }
+                val shouldContinue = syncTimerWithRealtime()
+                if (!shouldContinue) break
             }
         }
     }
 
-    private fun transitionToBreak(previous: FocusSessionState) {
+    /**
+     * Recomputes remaining & elapsed seconds from SystemClock.elapsedRealtime()
+     * so screen-off / CPU Doze never drifts or loses time.
+     */
+    private suspend fun syncTimerWithRealtime(): Boolean {
+        val current = FocusSessionManager.state.value
+        if (current.phase == FocusPhase.IDLE) return false
+
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val remainingMs = (phaseEndElapsedMs - nowElapsed).coerceAtLeast(0L)
+        val remainingSec = ceil(remainingMs / 1000.0).toInt().coerceAtLeast(0)
+
+        return when (current.phase) {
+            FocusPhase.STUDYING -> {
+                val elapsedSec = ((nowElapsed - phaseStartElapsedMs) / 1000L)
+                    .toInt()
+                    .coerceIn(0, current.totalSeconds)
+
+                FocusSessionManager.update {
+                    it.copy(remainingSeconds = remainingSec, elapsedStudySeconds = elapsedSec)
+                }
+                val updated = FocusSessionManager.state.value
+                overlayManager.updateCountdown(updated.formattedRemaining)
+
+                if (remainingMs <= 0L) {
+                    val overdueMs = (nowElapsed - phaseEndElapsedMs).coerceAtLeast(0L)
+                    commitStudyMinutesIfNeeded(updated.linkedTaskId, updated.totalSeconds)
+                    transitionToBreak(updated, overdueMs)
+                } else if (powerManager.isInteractive) {
+                    notificationManager.notify(NOTIFICATION_ID_ONGOING, buildOngoingNotification(updated))
+                }
+                true
+            }
+            FocusPhase.BREAKING -> {
+                FocusSessionManager.update { it.copy(remainingSeconds = remainingSec) }
+                val updated = FocusSessionManager.state.value
+
+                if (remainingMs <= 0L) {
+                    vibrateAlert()
+                    postPhaseAlert(
+                        title = "休息结束，准备下一轮！",
+                        body = "点击返回 StudyLock 继续你的期末复习计划。"
+                    )
+                    finishAndStopService()
+                    false
+                } else {
+                    if (powerManager.isInteractive) {
+                        notificationManager.notify(NOTIFICATION_ID_ONGOING, buildOngoingNotification(updated))
+                    }
+                    true
+                }
+            }
+            FocusPhase.IDLE -> false
+        }
+    }
+
+    private fun transitionToBreak(previous: FocusSessionState, overdueMs: Long = 0L) {
         monitorJob?.cancel()
         overlayManager.dismiss()
         vibrateAlert()
 
         val breakSec = previous.breakDurationMinutes * 60
+        val breakTotalMs = breakSec * 1000L
+
+        // If screen was off long enough that break also already finished, wrap up cleanly
+        if (overdueMs >= breakTotalMs) {
+            postPhaseAlert(
+                title = "专注与休息均已完成！",
+                body = "已完成 ${previous.studyDurationMinutes} 分钟学习并自动累加时长，准备开始下一轮吧。"
+            )
+            finishAndStopService()
+            return
+        }
+
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val remainingBreakMs = breakTotalMs - overdueMs
+        phaseStartElapsedMs = nowElapsed - overdueMs
+        phaseEndElapsedMs = nowElapsed + remainingBreakMs
+        val remainingBreakSec = ceil(remainingBreakMs / 1000.0).toInt().coerceAtLeast(1)
+
         FocusSessionManager.update {
             it.copy(
                 phase = FocusPhase.BREAKING,
                 totalSeconds = breakSec,
-                remainingSeconds = breakSec,
+                remainingSeconds = remainingBreakSec,
                 lastBlockedPackage = null
             )
         }
+        schedulePhaseEndAlarm(phaseEndElapsedMs)
         val updated = FocusSessionManager.state.value
         notificationManager.notify(NOTIFICATION_ID_ONGOING, buildOngoingNotification(updated))
         postPhaseAlert(
@@ -249,6 +343,13 @@ class FocusTimerService : Service() {
                 if (state.phase != FocusPhase.STUDYING) {
                     overlayManager.dismiss()
                     break
+                }
+
+                // Skip UsageStats polling while screen is off to save battery and avoid lockscreen interference
+                if (!powerManager.isInteractive) {
+                    if (overlayManager.isShowing()) overlayManager.dismiss()
+                    delay(1500L)
+                    continue
                 }
 
                 if (PermissionHelper.hasUsageStatsPermission(this@FocusTimerService)) {
@@ -283,7 +384,10 @@ class FocusTimerService : Service() {
         val current = FocusSessionManager.state.value
         serviceScope.launch {
             if (current.phase == FocusPhase.STUDYING) {
-                commitStudyMinutesIfNeeded(current.linkedTaskId, current.elapsedStudySeconds)
+                val realElapsedSec = ((SystemClock.elapsedRealtime() - phaseStartElapsedMs) / 1000L)
+                    .toInt()
+                    .coerceIn(0, current.totalSeconds)
+                commitStudyMinutesIfNeeded(current.linkedTaskId, realElapsedSec)
             }
             finishAndStopService()
         }
@@ -306,6 +410,7 @@ class FocusTimerService : Service() {
     private fun finishAndStopService() {
         timerJob?.cancel()
         monitorJob?.cancel()
+        cancelPhaseAlarm()
         overlayManager.dismiss()
         serviceScope.launch {
             val settings = prefs.getSettings()
@@ -316,6 +421,55 @@ class FocusTimerService : Service() {
             )
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
+        }
+    }
+
+    private fun schedulePhaseEndAlarm(triggerAtElapsedMs: Long) {
+        val pi = buildAlarmPendingIntent()
+        runCatching {
+            val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                alarmManager.canScheduleExactAlarms()
+            } else {
+                true
+            }
+            if (canExact) {
+                alarmManager.setExactAndAllowWhileIdle(
+                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                    triggerAtElapsedMs,
+                    pi
+                )
+            } else {
+                alarmManager.setAndAllowWhileIdle(
+                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                    triggerAtElapsedMs,
+                    pi
+                )
+            }
+        }
+    }
+
+    private fun cancelPhaseAlarm() {
+        runCatching { alarmManager.cancel(buildAlarmPendingIntent()) }
+    }
+
+    private fun buildAlarmPendingIntent(): PendingIntent {
+        val intent = Intent(this, FocusTimerService::class.java).apply {
+            action = ACTION_SYNC_TIMER
+        }
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            PendingIntent.getForegroundService(
+                this,
+                REQUEST_CODE_ALARM,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        } else {
+            PendingIntent.getService(
+                this,
+                REQUEST_CODE_ALARM,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
         }
     }
 
@@ -357,7 +511,7 @@ class FocusTimerService : Service() {
             "com.android.permissioncontroller",
             "com.google.android.permissioncontroller",
             "com.android.packageinstaller",
-            // vivo / OriginOS essential system packages to prevent lock-out
+            // Common Chinese OEM launchers & system security/lockscreen packages
             "com.bbk.launcher2",
             "com.vivo.launcher",
             "com.vivo.upslide",
@@ -365,10 +519,13 @@ class FocusTimerService : Service() {
             "com.android.bbk.lockscreen3",
             "com.vivo.permissionmanager",
             "com.iqoo.secure",
+            "com.miui.home",
+            "com.miui.securitycenter",
+            "com.huawei.android.launcher",
+            "com.oppo.launcher",
             "com.android.contacts"
         )
 
-        // Default Home Launcher
         val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
         runCatching {
             val resolveInfos = packageManager.queryIntentActivities(homeIntent, PackageManager.MATCH_DEFAULT_ONLY)
@@ -377,7 +534,6 @@ class FocusTimerService : Service() {
             }
         }
 
-        // Enabled Input Methods (Keyboards)
         runCatching {
             val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
             imm.enabledInputMethodList.forEach { safe.add(it.packageName) }
@@ -420,7 +576,9 @@ class FocusTimerService : Service() {
             FocusPhase.IDLE -> ""
         }
 
-        return NotificationCompat.Builder(this, StudyLockApplication.CHANNEL_TIMER)
+        val endWallTimeMs = System.currentTimeMillis() + (phaseEndElapsedMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+
+        val builder = NotificationCompat.Builder(this, StudyLockApplication.CHANNEL_TIMER)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
             .setContentText(content)
@@ -429,7 +587,15 @@ class FocusTimerService : Service() {
             .setSilent(true)
             .setContentIntent(pi)
             .setPriority(NotificationCompat.PRIORITY_LOW)
-            .build()
+
+        if (state.phase != FocusPhase.IDLE) {
+            builder
+                .setShowWhen(true)
+                .setWhen(endWallTimeMs)
+                .setUsesChronometer(true)
+                .setChronometerCountDown(true)
+        }
+        return builder.build()
     }
 
     private fun postPhaseAlert(title: String, body: String) {
@@ -469,6 +635,8 @@ class FocusTimerService : Service() {
     }
 
     override fun onDestroy() {
+        runCatching { unregisterReceiver(screenReceiver) }
+        cancelPhaseAlarm()
         overlayManager.dismiss()
         serviceScope.cancel()
         super.onDestroy()

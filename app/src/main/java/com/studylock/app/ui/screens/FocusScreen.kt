@@ -103,11 +103,20 @@ fun FocusScreen(
     var showCustomTimeDialog by remember { mutableStateOf(false) }
     var showStrictExitDialog by remember { mutableStateOf(false) }
 
-    // Refresh permissions whenever returning from Android Settings
+    // Refresh permissions and sync focus timer whenever returning to screen
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 permissionStatus = PermissionHelper.checkStatus(context)
+                if (com.studylock.app.service.FocusSessionManager.state.value.phase != FocusPhase.IDLE) {
+                    val syncIntent = android.content.Intent(
+                        context,
+                        com.studylock.app.service.FocusTimerService::class.java
+                    ).apply {
+                        action = com.studylock.app.service.FocusTimerService.ACTION_SYNC_TIMER
+                    }
+                    runCatching { context.startService(syncIntent) }
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
