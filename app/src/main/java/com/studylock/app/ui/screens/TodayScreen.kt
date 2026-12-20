@@ -27,11 +27,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Event
 import androidx.compose.material.icons.filled.IosShare
+import androidx.compose.material.icons.filled.KeyboardHide
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.StarBorder
@@ -58,6 +60,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -817,7 +820,12 @@ private fun TaskDetailSheet(
         )
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -833,6 +841,9 @@ private fun TaskDetailSheet(
             ) {
                 Text("任务打卡与编辑", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = dismissKeyboard) {
+                        Icon(Icons.Default.KeyboardHide, contentDescription = "收起键盘")
+                    }
                     TextButton(onClick = doSave) {
                         Text("保存", fontWeight = FontWeight.Bold)
                     }
@@ -915,6 +926,11 @@ private fun TaskDetailSheet(
                 label = { Text("复习内容与起止页码") },
                 minLines = 2,
                 maxLines = 4,
+                trailingIcon = {
+                    IconButton(onClick = dismissKeyboard) {
+                        Icon(Icons.Default.Check, contentDescription = "完成输入")
+                    }
+                },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { dismissKeyboard() }),
                 modifier = Modifier.fillMaxWidth()
@@ -926,10 +942,16 @@ private fun TaskDetailSheet(
                 label = { Text("卡壳点 / 备注（如：某章公式不熟、多选题易错）") },
                 minLines = 2,
                 maxLines = 3,
+                trailingIcon = {
+                    IconButton(onClick = dismissKeyboard) {
+                        Icon(Icons.Default.Check, contentDescription = "完成输入")
+                    }
+                },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { dismissKeyboard() }),
                 modifier = Modifier.fillMaxWidth()
             )
+            Spacer(Modifier.height(12.dp))
 
             Row(
                 modifier = Modifier
