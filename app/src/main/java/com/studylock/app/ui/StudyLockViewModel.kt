@@ -28,6 +28,7 @@ import com.studylock.app.service.FocusPhase
 import com.studylock.app.service.FocusSessionManager
 import com.studylock.app.service.FocusSessionState
 import com.studylock.app.service.FocusTimerService
+import com.studylock.app.service.SleepLockScheduler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -105,6 +106,16 @@ class StudyLockViewModel(application: Application) : AndroidViewModel(applicatio
                     settings.breakMinutes,
                     settings.strictMode
                 )
+            }
+            if (settings.sleepLock.enabled) {
+                SleepLockScheduler.rescheduleAlarms(getApplication(), settings.sleepLock)
+                val nightKey = settings.sleepLock.currentNightKey()
+                val skipped = !settings.sleepLock.hardcoreMode && settings.sleepLock.skipTonightKey == nightKey
+                if (settings.sleepLock.isInSleepWindow() && !skipped &&
+                    FocusSessionManager.state.value.phase == FocusPhase.IDLE
+                ) {
+                    FocusTimerService.startSleepLock(getApplication())
+                }
             }
         }
     }
@@ -373,6 +384,91 @@ class StudyLockViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun dismissActiveAlert() {
         AlertSoundManager.stopAll()
+    }
+
+    fun testVibration() {
+        AlertSoundManager.testVibration(getApplication())
+        _toastMessages.tryEmit("正在测试强震动（约 3.5 秒）…")
+    }
+
+    fun updateSleepLockEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            val current = prefs.getSettings().sleepLock
+            val inActiveHardcore = !enabled && current.hardcoreMode &&
+                FocusSessionManager.state.value.phase == FocusPhase.SLEEP_LOCK
+            if (inActiveHardcore) {
+                _toastMessages.tryEmit("硬核防熬夜模式生效中，就寝时段内无法关闭，请使用 5 分钟紧急放行")
+                return@launch
+            }
+            prefs.updateSleepLockEnabled(enabled)
+            val updated = prefs.getSettings().sleepLock
+            if (enabled) {
+                SleepLockScheduler.rescheduleAlarms(getApplication(), updated)
+                if (updated.isInSleepWindow() && FocusSessionManager.state.value.phase == FocusPhase.IDLE) {
+                    FocusTimerService.startSleepLock(getApplication())
+                }
+                _toastMessages.tryEmit("已开启夜间就寝锁（${updated.bedTimeLabel}–${updated.wakeTimeLabel}）")
+            } else {
+                SleepLockScheduler.cancelAll(getApplication())
+                FocusTimerService.stopSleepLockIfActive(getApplication(), isWakeup = false)
+                _toastMessages.tryEmit("已关闭夜间就寝锁")
+            }
+        }
+    }
+
+    fun updateSleepSchedule(bedHour: Int, bedMinute: Int, wakeHour: Int, wakeMinute: Int) {
+        viewModelScope.launch {
+            val current = prefs.getSettings().sleepLock
+            if (current.hardcoreMode && FocusSessionManager.state.value.phase == FocusPhase.SLEEP_LOCK) {
+                _toastMessages.tryEmit("硬核防熬夜模式生效中，就寝时段内不可修改时间")
+                return@launch
+            }
+            prefs.updateSleepSchedule(bedHour, bedMinute, wakeHour, wakeMinute)
+            val updated = prefs.getSettings().sleepLock
+            if (updated.enabled) {
+                SleepLockScheduler.rescheduleAlarms(getApplication(), updated)
+                if (updated.isInSleepWindow() && FocusSessionManager.state.value.phase == FocusPhase.IDLE) {
+                    FocusTimerService.startSleepLock(getApplication())
+                }
+            }
+            _toastMessages.tryEmit("已更新就寝时段：${updated.bedTimeLabel} – ${updated.wakeTimeLabel}")
+        }
+    }
+
+    fun updateSleepHardcoreMode(hardcore: Boolean) {
+        viewModelScope.launch {
+            if (!hardcore && FocusSessionManager.state.value.phase == FocusPhase.SLEEP_LOCK) {
+                _toastMessages.tryEmit("就寝锁生效期间不可关闭硬核模式，请明天再调整")
+                return@launch
+            }
+            prefs.updateSleepHardcoreMode(hardcore)
+        }
+    }
+
+    fun toggleSleepWhitelistPackage(pkg: String) {
+        viewModelScope.launch {
+            prefs.toggleSleepWhitelistPackage(pkg)
+        }
+    }
+
+    fun grantSleepTempUnlock5Min() {
+        FocusTimerService.grantSleepTempUnlock(getApplication())
+        _toastMessages.tryEmit("已临时放行 5 分钟，5 分钟后将自动恢复夜间就寝锁")
+    }
+
+    fun skipSleepLockTonight() {
+        viewModelScope.launch {
+            val current = prefs.getSettings().sleepLock
+            if (current.hardcoreMode) {
+                _toastMessages.tryEmit("硬核模式已开启，不支持跳过今晚")
+                return@launch
+            }
+            val nightKey = current.currentNightKey()
+            prefs.setSkipTonightKey(nightKey)
+            prefs.recordSleepEvent(nightKey = nightKey, markSkippedEarly = true)
+            FocusTimerService.stopSleepLockIfActive(getApplication(), isWakeup = false)
+            _toastMessages.tryEmit("已提前结束今晚就寝锁")
+        }
     }
 
     fun toggleWhitelistPackage(pkg: String) {

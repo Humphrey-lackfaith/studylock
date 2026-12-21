@@ -16,9 +16,6 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
 import android.view.inputmethod.InputMethodManager
 import androidx.core.app.NotificationCompat
 import com.studylock.app.MainActivity
@@ -26,6 +23,7 @@ import com.studylock.app.R
 import com.studylock.app.StudyLockApplication
 import com.studylock.app.data.AlertMode
 import com.studylock.app.data.AppPreferences
+import com.studylock.app.data.SleepLockSettings
 import com.studylock.app.data.StudyLockDatabase
 import com.studylock.app.domain.PermissionHelper
 import kotlinx.coroutines.CoroutineScope
@@ -36,6 +34,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.time.Duration
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlin.math.ceil
 
 class FocusTimerService : Service() {
@@ -46,6 +48,12 @@ class FocusTimerService : Service() {
         const val ACTION_SKIP_BREAK = "com.studylock.app.action.SKIP_BREAK"
         const val ACTION_SYNC_TIMER = "com.studylock.app.action.SYNC_TIMER"
         const val ACTION_DISMISS_ALERT = "com.studylock.app.action.DISMISS_ALERT"
+
+        // SleepLock actions
+        const val ACTION_START_SLEEP_LOCK = "com.studylock.app.action.START_SLEEP_LOCK"
+        const val ACTION_STOP_SLEEP_LOCK = "com.studylock.app.action.STOP_SLEEP_LOCK"
+        const val ACTION_GRANT_SLEEP_TEMP_UNLOCK = "com.studylock.app.action.GRANT_SLEEP_TEMP_UNLOCK"
+        const val EXTRA_IS_WAKEUP = "extra_is_wakeup"
 
         const val EXTRA_TASK_ID = "extra_task_id"
         const val EXTRA_SUBJECT_NAME = "extra_subject_name"
@@ -76,11 +84,7 @@ class FocusTimerService : Service() {
                 putExtra(EXTRA_BREAK_MINUTES, breakMinutes)
                 putExtra(EXTRA_STRICT_MODE, strictMode)
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
-            }
+            startServiceCompat(context, intent)
         }
 
         fun stopFocus(context: Context) {
@@ -95,6 +99,37 @@ class FocusTimerService : Service() {
                 action = ACTION_SKIP_BREAK
             }
             context.startService(intent)
+        }
+
+        fun startSleepLock(context: Context) {
+            val intent = Intent(context, FocusTimerService::class.java).apply {
+                action = ACTION_START_SLEEP_LOCK
+            }
+            startServiceCompat(context, intent)
+        }
+
+        fun stopSleepLockIfActive(context: Context, isWakeup: Boolean = false) {
+            if (FocusSessionManager.state.value.phase != FocusPhase.SLEEP_LOCK) return
+            val intent = Intent(context, FocusTimerService::class.java).apply {
+                action = ACTION_STOP_SLEEP_LOCK
+                putExtra(EXTRA_IS_WAKEUP, isWakeup)
+            }
+            context.startService(intent)
+        }
+
+        fun grantSleepTempUnlock(context: Context) {
+            val intent = Intent(context, FocusTimerService::class.java).apply {
+                action = ACTION_GRANT_SLEEP_TEMP_UNLOCK
+            }
+            startServiceCompat(context, intent)
+        }
+
+        private fun startServiceCompat(context: Context, intent: Intent) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
         }
     }
 
@@ -112,8 +147,11 @@ class FocusTimerService : Service() {
     private var cachedWhitelist: Set<String> = emptySet()
     private var cachedAlertMode: String = AlertMode.STRONG_VIBRATE
     private var cachedCustomRingtonePath: String = ""
+    private var cachedSleepSettings: SleepLockSettings = SleepLockSettings()
     private var cachedSystemSafePackages: Set<String> = emptySet()
+    private var cachedClockPackages: Set<String> = emptySet()
     private var lastKnownForegroundPkg: String? = null
+    private var lastCountedSleepBlockedPkg: String? = null
     private var studyMinutesCommitted: Boolean = false
 
     // Monotonic hardware clock anchors (keep counting accurately during screen-off / Doze)
@@ -131,6 +169,7 @@ class FocusTimerService : Service() {
                 }
                 Intent.ACTION_SCREEN_OFF -> {
                     overlayManager.dismiss()
+                    lastCountedSleepBlockedPkg = null
                 }
             }
         }
@@ -145,6 +184,7 @@ class FocusTimerService : Service() {
         alarmManager = getSystemService(Context.ALARM_SERVICE) as AlarmManager
         powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
         cachedSystemSafePackages = resolveSystemSafePackages()
+        cachedClockPackages = resolveClockPackages()
 
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_ON)
@@ -162,6 +202,7 @@ class FocusTimerService : Service() {
                 cachedWhitelist = settings.whitelistedPackages
                 cachedAlertMode = settings.alertMode
                 cachedCustomRingtonePath = settings.customRingtonePath
+                cachedSleepSettings = settings.sleepLock
             }
         }
     }
@@ -192,6 +233,22 @@ class FocusTimerService : Service() {
             ACTION_DISMISS_ALERT -> {
                 AlertSoundManager.stopAll()
                 notificationManager.cancel(NOTIFICATION_ID_ALERT)
+            }
+            ACTION_START_SLEEP_LOCK -> {
+                serviceScope.launch { startSleepLockSession() }
+            }
+            ACTION_STOP_SLEEP_LOCK -> {
+                val isWakeup = intent.getBooleanExtra(EXTRA_IS_WAKEUP, false)
+                if (isWakeup) {
+                    postPhaseAlert(
+                        title = "早安！夜间就寝锁已解除",
+                        body = "昨晚睡得怎么样？新的一天继续稳步推进期末计划吧！"
+                    )
+                }
+                finishAndStopService()
+            }
+            ACTION_GRANT_SLEEP_TEMP_UNLOCK -> {
+                serviceScope.launch { handleGrantSleepTempUnlock() }
             }
         }
         return START_NOT_STICKY
@@ -238,6 +295,72 @@ class FocusTimerService : Service() {
         startAppLockMonitor()
     }
 
+    private suspend fun startSleepLockSession() {
+        val sleepSettings = prefs.getSettings().sleepLock
+        cachedSleepSettings = sleepSettings
+        if (!sleepSettings.enabled || !sleepSettings.isInSleepWindow()) {
+            finishAndStopService()
+            return
+        }
+        val nightKey = sleepSettings.currentNightKey()
+        if (!sleepSettings.hardcoreMode && sleepSettings.skipTonightKey == nightKey) {
+            finishAndStopService()
+            return
+        }
+
+        timerJob?.cancel()
+        monitorJob?.cancel()
+        cancelPhaseAlarm()
+        overlayManager.dismiss()
+        lastKnownForegroundPkg = packageName
+        lastCountedSleepBlockedPkg = null
+
+        // Ensure today's night stat entry exists
+        prefs.recordSleepEvent(nightKey = nightKey)
+
+        val remainingTempSec = ((sleepSettings.tempUnlockUntilWallMs - System.currentTimeMillis()) / 1000L)
+            .toInt()
+            .coerceAtLeast(0)
+
+        FocusSessionManager.update {
+            it.copy(
+                phase = FocusPhase.SLEEP_LOCK,
+                sleepWakeTimeLabel = sleepSettings.wakeTimeLabel,
+                sleepRemainingHoursText = formatSleepHoursLeft(sleepSettings),
+                sleepTempUnlockRemainingSeconds = remainingTempSec,
+                lastBlockedPackage = null
+            )
+        }
+
+        SleepLockScheduler.rescheduleAlarms(this, sleepSettings)
+        startForeground(NOTIFICATION_ID_ONGOING, buildOngoingNotification(FocusSessionManager.state.value))
+        startCountdownLoop()
+        startAppLockMonitor()
+    }
+
+    private suspend fun handleGrantSleepTempUnlock() {
+        val sleepSettings = prefs.getSettings().sleepLock
+        val fiveMinutesMs = 5 * 60 * 1000L
+        val untilMs = System.currentTimeMillis() + fiveMinutesMs
+        prefs.setSleepTempUnlockUntil(untilMs)
+        prefs.recordSleepEvent(nightKey = sleepSettings.currentNightKey(), addEmergencyUnlock = 1)
+        SleepLockScheduler.scheduleTempUnlockEnd(this, untilMs)
+        overlayManager.dismiss()
+        lastCountedSleepBlockedPkg = null
+
+        cachedSleepSettings = sleepSettings.copy(tempUnlockUntilWallMs = untilMs)
+        FocusSessionManager.update {
+            it.copy(
+                phase = FocusPhase.SLEEP_LOCK,
+                sleepWakeTimeLabel = sleepSettings.wakeTimeLabel,
+                sleepRemainingHoursText = formatSleepHoursLeft(sleepSettings),
+                sleepTempUnlockRemainingSeconds = 300,
+                lastBlockedPackage = null
+            )
+        }
+        notificationManager.notify(NOTIFICATION_ID_ONGOING, buildOngoingNotification(FocusSessionManager.state.value))
+    }
+
     private fun startCountdownLoop() {
         timerJob?.cancel()
         timerJob = serviceScope.launch {
@@ -256,6 +379,28 @@ class FocusTimerService : Service() {
     private suspend fun syncTimerWithRealtime(): Boolean {
         val current = FocusSessionManager.state.value
         if (current.phase == FocusPhase.IDLE) return false
+
+        if (current.phase == FocusPhase.SLEEP_LOCK) {
+            val sleep = cachedSleepSettings
+            if (!sleep.enabled || !sleep.isInSleepWindow()) {
+                finishAndStopService()
+                return false
+            }
+            val nowWall = System.currentTimeMillis()
+            val tempRemSec = ((sleep.tempUnlockUntilWallMs - nowWall) / 1000L).toInt().coerceAtLeast(0)
+            val hoursLeft = formatSleepHoursLeft(sleep)
+            FocusSessionManager.update {
+                it.copy(
+                    sleepWakeTimeLabel = sleep.wakeTimeLabel,
+                    sleepRemainingHoursText = hoursLeft,
+                    sleepTempUnlockRemainingSeconds = tempRemSec
+                )
+            }
+            if (powerManager.isInteractive) {
+                notificationManager.notify(NOTIFICATION_ID_ONGOING, buildOngoingNotification(FocusSessionManager.state.value))
+            }
+            return true
+        }
 
         val nowElapsed = SystemClock.elapsedRealtime()
         val remainingMs = (phaseEndElapsedMs - nowElapsed).coerceAtLeast(0L)
@@ -301,7 +446,7 @@ class FocusTimerService : Service() {
                     true
                 }
             }
-            FocusPhase.IDLE -> false
+            else -> false
         }
     }
 
@@ -313,7 +458,6 @@ class FocusTimerService : Service() {
         val breakSec = previous.breakDurationMinutes * 60
         val breakTotalMs = breakSec * 1000L
 
-        // If screen was off long enough that break also already finished, wrap up cleanly
         if (overdueMs >= breakTotalMs) {
             postPhaseAlert(
                 title = "专注与休息均已完成！",
@@ -351,7 +495,7 @@ class FocusTimerService : Service() {
         monitorJob = serviceScope.launch {
             while (isActive) {
                 val state = FocusSessionManager.state.value
-                if (state.phase != FocusPhase.STUDYING) {
+                if (state.phase != FocusPhase.STUDYING && state.phase != FocusPhase.SLEEP_LOCK) {
                     overlayManager.dismiss()
                     break
                 }
@@ -363,26 +507,58 @@ class FocusTimerService : Service() {
                     continue
                 }
 
+                // During 5-minute sleep emergency pass, pause blocking
+                if (state.phase == FocusPhase.SLEEP_LOCK &&
+                    System.currentTimeMillis() < cachedSleepSettings.tempUnlockUntilWallMs
+                ) {
+                    if (overlayManager.isShowing()) overlayManager.dismiss()
+                    lastCountedSleepBlockedPkg = null
+                    delay(1000L)
+                    continue
+                }
+
                 if (PermissionHelper.hasUsageStatsPermission(this@FocusTimerService)) {
                     val fgPkg = queryForegroundPackage()
                     if (!fgPkg.isNullOrBlank()) {
                         lastKnownForegroundPkg = fgPkg
-                        if (isPackageAllowed(fgPkg)) {
-                            if (overlayManager.isShowing()) {
-                                overlayManager.dismiss()
-                            }
+                        val allowed = if (state.phase == FocusPhase.SLEEP_LOCK) {
+                            isPackageAllowedInSleep(fgPkg)
+                        } else {
+                            isPackageAllowed(fgPkg)
+                        }
+
+                        if (allowed) {
+                            if (overlayManager.isShowing()) overlayManager.dismiss()
+                            lastCountedSleepBlockedPkg = null
                             if (state.lastBlockedPackage != null) {
                                 FocusSessionManager.update { it.copy(lastBlockedPackage = null) }
                             }
                         } else {
                             val appLabel = resolveAppLabel(fgPkg)
                             FocusSessionManager.update { it.copy(lastBlockedPackage = fgPkg) }
-                            overlayManager.showOrUpdate(
-                                taskTitle = state.linkedTaskTitle.ifBlank { "专注学习中" },
-                                subjectName = state.linkedSubjectName,
-                                remainingText = state.formattedRemaining,
-                                blockedAppLabel = appLabel
-                            )
+                            if (state.phase == FocusPhase.SLEEP_LOCK) {
+                                if (lastCountedSleepBlockedPkg != fgPkg) {
+                                    lastCountedSleepBlockedPkg = fgPkg
+                                    prefs.recordSleepEvent(
+                                        nightKey = cachedSleepSettings.currentNightKey(),
+                                        addBlocked = 1
+                                    )
+                                }
+                                val nowTimeStr = LocalDateTime.now().format(DateTimeFormatter.ofPattern("HH:mm"))
+                                overlayManager.showOrUpdateSleepOverlay(
+                                    currentTimeText = nowTimeStr,
+                                    sleepHoursLeftText = formatSleepHoursLeft(cachedSleepSettings),
+                                    wakeTimeLabel = cachedSleepSettings.wakeTimeLabel,
+                                    blockedAppLabel = appLabel
+                                )
+                            } else {
+                                overlayManager.showOrUpdate(
+                                    taskTitle = state.linkedTaskTitle.ifBlank { "专注学习中" },
+                                    subjectName = state.linkedSubjectName,
+                                    remainingText = state.formattedRemaining,
+                                    blockedAppLabel = appLabel
+                                )
+                            }
                         }
                     }
                 }
@@ -406,7 +582,6 @@ class FocusTimerService : Service() {
 
     private suspend fun commitStudyMinutesIfNeeded(taskId: Long?, elapsedSeconds: Int) {
         if (studyMinutesCommitted || taskId == null) return
-        // Accumulate even on early exit: >= 30s counts as at least 1 minute
         val minutesToAdd = when {
             elapsedSeconds >= 60 -> (elapsedSeconds + 30) / 60
             elapsedSeconds >= 30 -> 1
@@ -433,6 +608,14 @@ class FocusTimerService : Service() {
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
+    }
+
+    private fun formatSleepHoursLeft(settings: SleepLockSettings): String {
+        val now = LocalDateTime.now()
+        val wake = settings.nextWakeDateTime(now)
+        val mins = Duration.between(now, wake).toMinutes().coerceAtLeast(0L)
+        val hours = mins / 60.0
+        return String.format(Locale.US, "%.1f 小时", hours)
     }
 
     private fun schedulePhaseEndAlarm(triggerAtElapsedMs: Long) {
@@ -510,6 +693,27 @@ class FocusTimerService : Service() {
         return false
     }
 
+    private fun isPackageAllowedInSleep(pkg: String): Boolean {
+        if (pkg == packageName) return true
+        if (cachedSystemSafePackages.contains(pkg)) return true
+        if (cachedClockPackages.contains(pkg)) return true
+        if (cachedSleepSettings.sleepWhitelistPackages.contains(pkg)) return true
+        return false
+    }
+
+    private fun resolveClockPackages(): Set<String> = setOf(
+        "com.android.deskclock",
+        "com.google.android.deskclock",
+        "com.android.BBKClock",
+        "com.vivo.alarmclock",
+        "com.bbk.clock",
+        "com.miui.clock",
+        "com.huawei.deskclock",
+        "com.coloros.alarmclock",
+        "com.oneplus.deskclock",
+        "com.sec.android.app.clockpackage"
+    )
+
     private fun resolveSystemSafePackages(): Set<String> {
         val safe = mutableSetOf(
             packageName,
@@ -522,7 +726,6 @@ class FocusTimerService : Service() {
             "com.android.permissioncontroller",
             "com.google.android.permissioncontroller",
             "com.android.packageinstaller",
-            // Common Chinese OEM launchers & system security/lockscreen packages
             "com.bbk.launcher2",
             "com.vivo.launcher",
             "com.vivo.upslide",
@@ -573,6 +776,13 @@ class FocusTimerService : Service() {
         val title = when (state.phase) {
             FocusPhase.STUDYING -> "专注锁机中 · 剩余 ${state.formattedRemaining}"
             FocusPhase.BREAKING -> "休息倒计时 · 剩余 ${state.formattedRemaining}"
+            FocusPhase.SLEEP_LOCK -> {
+                if (state.sleepTempUnlockRemainingSeconds > 0) {
+                    "🔓 夜间紧急放行中 · 剩余 ${state.formattedTempUnlockRemaining}"
+                } else {
+                    "🌙 夜间防熬夜就寝锁生效中（至 ${state.sleepWakeTimeLabel}）"
+                }
+            }
             FocusPhase.IDLE -> "StudyLock 已就绪"
         }
         val content = when (state.phase) {
@@ -584,10 +794,15 @@ class FocusTimerService : Service() {
                 }
             }
             FocusPhase.BREAKING -> "应用锁已暂时解除，放松一下眼睛吧"
+            FocusPhase.SLEEP_LOCK -> {
+                if (state.sleepTempUnlockRemainingSeconds > 0) {
+                    "5 分钟后将自动恢复夜间就寝锁"
+                } else {
+                    "现在睡还能睡 ${state.sleepRemainingHoursText}，放下手机早点休息"
+                }
+            }
             FocusPhase.IDLE -> ""
         }
-
-        val endWallTimeMs = System.currentTimeMillis() + (phaseEndElapsedMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
 
         val builder = NotificationCompat.Builder(this, StudyLockApplication.CHANNEL_TIMER)
             .setSmallIcon(R.drawable.ic_notification)
@@ -599,7 +814,8 @@ class FocusTimerService : Service() {
             .setContentIntent(pi)
             .setPriority(NotificationCompat.PRIORITY_LOW)
 
-        if (state.phase != FocusPhase.IDLE) {
+        if (state.phase == FocusPhase.STUDYING || state.phase == FocusPhase.BREAKING) {
+            val endWallTimeMs = System.currentTimeMillis() + (phaseEndElapsedMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
             builder
                 .setShowWhen(true)
                 .setWhen(endWallTimeMs)

@@ -8,8 +8,11 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.core.content.FileProvider
+import com.studylock.app.data.AppPreferences
 import com.studylock.app.data.DailyReviewEntity
 import com.studylock.app.data.ExportHistoryEntity
+import com.studylock.app.data.SleepLockSettings
+import com.studylock.app.data.SleepNightStat
 import com.studylock.app.data.StudyLockBackup
 import com.studylock.app.data.StudyLockDatabase
 import com.studylock.app.data.StudyTaskEntity
@@ -52,8 +55,11 @@ object ReportExporter {
         val dates = resolveDates(db, anchorDate, range)
         val tasks = if (dates.isEmpty()) emptyList() else db.studyTaskDao().getByDates(dates)
         val reviewsByDate = db.dailyReviewDao().getAll().associateBy { it.date }
+        val prefs = AppPreferences(context)
+        val sleepSettings = prefs.getSettings().sleepLock
+        val sleepStats = prefs.getSleepStats()
 
-        val content = buildMarkdownReport(anchorDate, range, dates, tasks, reviewsByDate)
+        val content = buildMarkdownReport(anchorDate, range, dates, tasks, reviewsByDate, sleepSettings, sleepStats)
         val timestamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmm"))
         val fileName = "StudyLock_汇报_${anchorDate}_${range.label}_$timestamp.md"
         val result = saveAndPrepareShare(context, fileName, content, "text/markdown")
@@ -147,7 +153,9 @@ object ReportExporter {
         range: ExportRange,
         dates: List<String>,
         tasks: List<StudyTaskEntity>,
-        reviewsByDate: Map<String, DailyReviewEntity>
+        reviewsByDate: Map<String, DailyReviewEntity>,
+        sleepSettings: SleepLockSettings,
+        sleepStats: Map<String, SleepNightStat>
     ): String {
         val sb = StringBuilder()
         val headerDate = when (range) {
@@ -173,6 +181,21 @@ object ReportExporter {
         sb.appendLine("- 今日精力/整体状态：$reflectionText")
         val tomorrowHours = anchorReview?.tomorrowPlannedHours ?: 7.0f
         sb.appendLine("- 明日预计可用时长：${formatHours(tomorrowHours.toDouble())} h")
+        val prevNightKey = runCatching { LocalDate.parse(anchorDate).minusDays(1).toString() }.getOrDefault(anchorDate)
+        val nightStat = sleepStats[prevNightKey] ?: sleepStats[anchorDate]
+        if (sleepSettings.enabled || nightStat != null) {
+            val sleepSummary = when {
+                nightStat == null -> "已开启就寝锁（${sleepSettings.bedTimeLabel}–${sleepSettings.wakeTimeLabel}），暂无昨晚触发记录"
+                nightStat.blockedCount == 0 && nightStat.emergencyUnlockCount == 0 && !nightStat.skippedEarly ->
+                    "按时就寝，零破戒 ✅（${sleepSettings.bedTimeLabel}–${sleepSettings.wakeTimeLabel}）"
+                else -> buildString {
+                    append("就寝锁（${sleepSettings.bedTimeLabel}–${sleepSettings.wakeTimeLabel}）：")
+                    append("夜间拦截 ${nightStat.blockedCount} 次 / 紧急放行 ${nightStat.emergencyUnlockCount} 次")
+                    if (nightStat.skippedEarly) append(" / 曾提前跳过")
+                }
+            }
+            sb.appendLine("- 夜间防熬夜作息：$sleepSummary")
+        }
         sb.appendLine()
 
         sb.appendLine("## 二、各科任务完成明细")

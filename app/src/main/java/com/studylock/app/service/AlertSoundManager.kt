@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -66,6 +67,11 @@ object AlertSoundManager {
         playAudio(context, customRingtonePath, looping = false, maxDurationMs = 15_000L)
     }
 
+    fun testVibration(context: Context) {
+        stopAll()
+        vibrateStrong(context, repeat = false)
+    }
+
     fun stopAll() {
         autoStopRunnable?.let { mainHandler.removeCallbacks(it) }
         autoStopRunnable = null
@@ -117,7 +123,7 @@ object AlertSoundManager {
                 isLooping = looping
                 setOnCompletionListener {
                     if (!looping) {
-                        stopAll()
+                        stopMediaOnly()
                     }
                 }
                 prepare()
@@ -136,6 +142,20 @@ object AlertSoundManager {
         }
     }
 
+    private fun stopMediaOnly() {
+        autoStopRunnable?.let { mainHandler.removeCallbacks(it) }
+        autoStopRunnable = null
+        runCatching {
+            mediaPlayer?.let { mp ->
+                if (mp.isPlaying) mp.stop()
+                mp.release()
+            }
+        }
+        mediaPlayer = null
+        _isAlerting.value = false
+        _isPreviewing.value = false
+    }
+
     private fun vibrateStrong(context: Context, repeat: Boolean) {
         runCatching {
             val vibrator: Vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -145,19 +165,41 @@ object AlertSoundManager {
                 @Suppress("DEPRECATION")
                 context.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
             }
+            if (!vibrator.hasVibrator()) return
             activeVibrator = vibrator
-            // 4 strong pulses (~3.5s) or looping for continuous alarm
-            val pattern = if (repeat) {
+
+            // Explicit max amplitude (255) + USAGE_ALARM so Android 13+/vivo does NOT suppress
+            // vibration when phone is in Silent mode or app is in background/screen-off.
+            val timings = if (repeat) {
                 longArrayOf(0, 700, 350, 700, 600)
             } else {
                 longArrayOf(0, 600, 250, 600, 250, 600, 250, 600)
             }
+            val amplitudes = if (repeat) {
+                intArrayOf(0, 255, 0, 255, 0)
+            } else {
+                intArrayOf(0, 255, 0, 255, 0, 255, 0, 255)
+            }
             val repeatIndex = if (repeat) 0 else -1
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                vibrator.vibrate(VibrationEffect.createWaveform(pattern, repeatIndex))
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val effect = VibrationEffect.createWaveform(timings, amplitudes, repeatIndex)
+                val attrs = VibrationAttributes.Builder()
+                    .setUsage(VibrationAttributes.USAGE_ALARM)
+                    .build()
+                vibrator.vibrate(effect, attrs)
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val effect = VibrationEffect.createWaveform(timings, amplitudes, repeatIndex)
+                @Suppress("DEPRECATION")
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(effect, attrs)
             } else {
                 @Suppress("DEPRECATION")
-                vibrator.vibrate(pattern, repeatIndex)
+                vibrator.vibrate(timings, repeatIndex)
             }
         }
     }

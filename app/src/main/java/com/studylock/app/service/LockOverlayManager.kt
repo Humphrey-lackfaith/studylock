@@ -24,6 +24,7 @@ class LockOverlayManager(private val context: Context) {
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val mainHandler = Handler(Looper.getMainLooper())
     private var overlayView: View? = null
+    private var isSleepStyle: Boolean = false
     private var countdownView: TextView? = null
     private var taskView: TextView? = null
     private var blockedAppView: TextView? = null
@@ -45,8 +46,12 @@ class LockOverlayManager(private val context: Context) {
     ) {
         if (!Settings.canDrawOverlays(context)) return
         mainHandler.post {
+            if (overlayView != null && isSleepStyle) {
+                removeOverlaySync()
+            }
             if (overlayView == null) {
-                createAndAttachOverlay(taskTitle, subjectName, remainingText, blockedAppLabel)
+                isSleepStyle = false
+                createAndAttachStudyOverlay(taskTitle, subjectName, remainingText, blockedAppLabel)
             } else {
                 countdownView?.text = remainingText
                 taskView?.text = if (subjectName.isNotBlank()) "[$subjectName] $taskTitle" else taskTitle
@@ -55,26 +60,50 @@ class LockOverlayManager(private val context: Context) {
         }
     }
 
+    fun showOrUpdateSleepOverlay(
+        currentTimeText: String,
+        sleepHoursLeftText: String,
+        wakeTimeLabel: String,
+        blockedAppLabel: String
+    ) {
+        if (!Settings.canDrawOverlays(context)) return
+        mainHandler.post {
+            if (overlayView != null && !isSleepStyle) {
+                removeOverlaySync()
+            }
+            if (overlayView == null) {
+                isSleepStyle = true
+                createAndAttachSleepOverlay(currentTimeText, sleepHoursLeftText, wakeTimeLabel, blockedAppLabel)
+            } else {
+                countdownView?.text = currentTimeText
+                taskView?.text = "现在立刻放下手机，还能睡 $sleepHoursLeftText（至 $wakeTimeLabel）"
+                blockedAppView?.text = "夜间已拦截：$blockedAppLabel"
+            }
+        }
+    }
+
     fun updateCountdown(remainingText: String) {
-        if (overlayView == null) return
+        if (overlayView == null || isSleepStyle) return
         mainHandler.post {
             countdownView?.text = remainingText
         }
     }
 
     fun dismiss() {
-        mainHandler.post {
-            overlayView?.let { view ->
-                runCatching { windowManager.removeView(view) }
-            }
-            overlayView = null
-            countdownView = null
-            taskView = null
-            blockedAppView = null
-        }
+        mainHandler.post { removeOverlaySync() }
     }
 
-    private fun createAndAttachOverlay(
+    private fun removeOverlaySync() {
+        overlayView?.let { view ->
+            runCatching { windowManager.removeView(view) }
+        }
+        overlayView = null
+        countdownView = null
+        taskView = null
+        blockedAppView = null
+    }
+
+    private fun createAndAttachStudyOverlay(
         taskTitle: String,
         subjectName: String,
         remainingText: String,
@@ -157,14 +186,133 @@ class LockOverlayManager(private val context: Context) {
             }
             setOnClickListener {
                 dismiss()
-                val intent = Intent(context, MainActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
-                }
-                context.startActivity(intent)
+                openMainActivity()
             }
         }
         root.addView(returnBtn)
 
+        attachOverlayView(root)
+    }
+
+    private fun createAndAttachSleepOverlay(
+        currentTimeText: String,
+        sleepHoursLeftText: String,
+        wakeTimeLabel: String,
+        blockedAppLabel: String
+    ) {
+        val density = context.resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * density).toInt()
+
+        val root = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.parseColor("#FA070B14"))
+            setPadding(dp(28), dp(48), dp(28), dp(48))
+        }
+
+        val badge = TextView(context).apply {
+            text = "🌙 夜间防熬夜就寝锁"
+            setTextColor(Color.parseColor("#C7D2FE"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#2A4F46E5"))
+                cornerRadius = dp(20).toFloat()
+            }
+        }
+        root.addView(badge)
+
+        val blockedTv = TextView(context).apply {
+            text = "夜间已拦截：$blockedAppLabel"
+            setTextColor(Color.parseColor("#FDA4AF"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(14), 0, 0)
+        }
+        blockedAppView = blockedTv
+        root.addView(blockedTv)
+
+        val clockTv = TextView(context).apply {
+            text = currentTimeText
+            setTextColor(Color.parseColor("#E2E8F0"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 56f)
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(22), 0, dp(12))
+        }
+        countdownView = clockTv
+        root.addView(clockTv)
+
+        val sleepInfoTv = TextView(context).apply {
+            text = "现在立刻放下手机，还能睡 $sleepHoursLeftText（至 $wakeTimeLabel）"
+            setTextColor(Color.parseColor("#A5B4FC"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(8), dp(12), dp(12))
+        }
+        taskView = sleepInfoTv
+        root.addView(sleepInfoTv)
+
+        val hintTv = TextView(context).apply {
+            text = "熬夜会直接损耗海马体记忆巩固，明天背书效率减半。\n睡个好觉，明天再战！"
+            setTextColor(Color.parseColor("#94A3B8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(4), dp(12), dp(36))
+        }
+        root.addView(hintTv)
+
+        val sleepBtn = Button(context).apply {
+            text = "放下手机去睡觉（返回桌面）"
+            setTextColor(Color.parseColor("#0F172A"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            typeface = Typeface.DEFAULT_BOLD
+            isAllCaps = false
+            setPadding(dp(28), dp(14), dp(28), dp(14))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#A5B4FC"))
+                cornerRadius = dp(28).toFloat()
+            }
+            setOnClickListener {
+                dismiss()
+                val homeIntent = Intent(Intent.ACTION_MAIN).apply {
+                    addCategory(Intent.CATEGORY_HOME)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(homeIntent)
+            }
+        }
+        root.addView(sleepBtn)
+
+        val emergencyBtn = TextView(context).apply {
+            text = "确有急事？前往申请 5 分钟紧急放行 →"
+            setTextColor(Color.parseColor("#64748B"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            gravity = Gravity.CENTER
+            setPadding(dp(16), dp(22), dp(16), dp(8))
+            setOnClickListener {
+                dismiss()
+                openMainActivity()
+            }
+        }
+        root.addView(emergencyBtn)
+
+        attachOverlayView(root)
+    }
+
+    private fun openMainActivity() {
+        val intent = Intent(context, MainActivity::class.java).apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+            )
+        }
+        context.startActivity(intent)
+    }
+
+    private fun attachOverlayView(root: View) {
         val layoutType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         } else {
@@ -176,8 +324,7 @@ class LockOverlayManager(private val context: Context) {
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
             layoutType,
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         )
 

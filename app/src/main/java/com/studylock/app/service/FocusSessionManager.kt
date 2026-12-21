@@ -7,7 +7,8 @@ import kotlinx.coroutines.flow.asStateFlow
 enum class FocusPhase {
     IDLE,
     STUDYING,
-    BREAKING
+    BREAKING,
+    SLEEP_LOCK
 }
 
 data class FocusSessionState(
@@ -21,7 +22,11 @@ data class FocusSessionState(
     val remainingSeconds: Int = 45 * 60,
     val elapsedStudySeconds: Int = 0,
     val strictMode: Boolean = true,
-    val lastBlockedPackage: String? = null
+    val lastBlockedPackage: String? = null,
+    // SleepLock live state
+    val sleepWakeTimeLabel: String = "07:00",
+    val sleepRemainingHoursText: String = "",
+    val sleepTempUnlockRemainingSeconds: Int = 0
 ) {
     val progress: Float
         get() = if (totalSeconds <= 0) 0f else (remainingSeconds.toFloat() / totalSeconds.toFloat()).coerceIn(0f, 1f)
@@ -30,6 +35,13 @@ data class FocusSessionState(
         get() {
             val mins = remainingSeconds / 60
             val secs = remainingSeconds % 60
+            return "%02d:%02d".format(mins, secs)
+        }
+
+    val formattedTempUnlockRemaining: String
+        get() {
+            val mins = sleepTempUnlockRemainingSeconds / 60
+            val secs = sleepTempUnlockRemainingSeconds % 60
             return "%02d:%02d".format(mins, secs)
         }
 }

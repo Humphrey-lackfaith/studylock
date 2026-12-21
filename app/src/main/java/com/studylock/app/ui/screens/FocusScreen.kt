@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MusicNote
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -116,6 +118,10 @@ fun FocusScreen(
     var permissionStatus by remember { mutableStateOf(PermissionHelper.checkStatus(context)) }
     var showPermissionWizard by remember { mutableStateOf(false) }
     var showWhitelistDialog by remember { mutableStateOf(false) }
+    var showSleepWhitelistDialog by remember { mutableStateOf(false) }
+    var showSleepScheduleDialog by remember { mutableStateOf(false) }
+    var showSleepEmergencyDialog by remember { mutableStateOf(false) }
+    var showSleepSkipDialog by remember { mutableStateOf(false) }
     var showCustomTimeDialog by remember { mutableStateOf(false) }
     var showStrictExitDialog by remember { mutableStateOf(false) }
 
@@ -230,20 +236,73 @@ fun FocusScreen(
                         val phaseLabel = when (session.phase) {
                             FocusPhase.STUDYING -> "🔒 专注锁机中（白名单外已拦截）"
                             FocusPhase.BREAKING -> "☕ 休息倒计时（应用锁已解除）"
+                            FocusPhase.SLEEP_LOCK -> "🌙 夜间防熬夜就寝锁生效中"
                             FocusPhase.IDLE -> "准备开始新一轮专注"
                         }
                         Text(
                             text = phaseLabel,
                             style = MaterialTheme.typography.labelLarge,
-                            color = if (session.phase == FocusPhase.BREAKING) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
+                            color = when (session.phase) {
+                                FocusPhase.BREAKING -> MaterialTheme.colorScheme.tertiary
+                                FocusPhase.SLEEP_LOCK -> MaterialTheme.colorScheme.secondary
+                                else -> MaterialTheme.colorScheme.primary
+                            }
                         )
 
                         Spacer(Modifier.height(20.dp))
 
+                        if (session.phase == FocusPhase.SLEEP_LOCK) {
+                            Icon(
+                                Icons.Default.Bedtime,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(64.dp)
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                text = "就寝锁至 ${session.sleepWakeTimeLabel} 自动解除",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = if (session.sleepTempUnlockRemainingSeconds > 0) {
+                                    "🔓 临时放行中 · 剩余 ${session.formattedTempUnlockRemaining}（到点自动重锁）"
+                                } else {
+                                    "现在立刻睡，还能睡 ${session.sleepRemainingHoursText}"
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (session.sleepTempUnlockRemainingSeconds > 0) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.height(20.dp))
+                            if (session.sleepTempUnlockRemainingSeconds <= 0) {
+                                Button(
+                                    onClick = { showSleepEmergencyDialog = true },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                ) {
+                                    Text("申请 5 分钟紧急放行（需长按 10 秒）")
+                                }
+                            }
+                            if (settings.sleepLock.hardcoreMode) {
+                                Spacer(Modifier.height(10.dp))
+                                Text(
+                                    "硬核防熬夜模式已开启：就寝时段内无法彻底关闭，仅可每次紧急放行 5 分钟",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                Spacer(Modifier.height(6.dp))
+                                TextButton(onClick = { showSleepSkipDialog = true }) {
+                                    Text("今晚提前结束就寝锁", color = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                        } else {
                         val ringColor = when (session.phase) {
                             FocusPhase.STUDYING -> MaterialTheme.colorScheme.primary
                             FocusPhase.BREAKING -> MaterialTheme.colorScheme.tertiary
-                            FocusPhase.IDLE -> MaterialTheme.colorScheme.outline
+                            else -> MaterialTheme.colorScheme.outline
                         }
                         val trackColor = MaterialTheme.colorScheme.surfaceVariant
 
@@ -344,6 +403,8 @@ fun FocusScreen(
                                     Text("跳过休息，返回准备下一轮")
                                 }
                             }
+                            FocusPhase.SLEEP_LOCK -> Unit
+                        }
                         }
                     }
                 }
@@ -426,7 +487,21 @@ fun FocusScreen(
             item(key = "alert_settings") {
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("结束提醒方式", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("结束提醒方式", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            TextButton(
+                                onClick = { viewModel.testVibration() },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Icon(Icons.Default.Vibration, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("测试震动")
+                            }
+                        }
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(AlertMode.all, key = { it.first }) { (modeKey, modeLabel) ->
                                 FilterChip(
@@ -480,6 +555,121 @@ fun FocusScreen(
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            // 5.5 SleepLock (Anti-stay-up Night Lock) Card
+            item(key = "sleep_lock_card") {
+                val sleep = settings.sleepLock
+                val lockedByHardcore = session.phase == FocusPhase.SLEEP_LOCK && sleep.hardcoreMode
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Default.Bedtime, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                Spacer(Modifier.width(8.dp))
+                                Column {
+                                    Text("夜间防熬夜就寝锁（SleepLock）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        "到点自动锁机，独立夜间极简白名单（默认仅放行电话/闹钟/桌面）",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = sleep.enabled,
+                                enabled = !lockedByHardcore,
+                                onCheckedChange = { wantEnable ->
+                                    if (wantEnable) {
+                                        permissionStatus = PermissionHelper.checkStatus(context)
+                                        if (!permissionStatus.allCoreGranted) {
+                                            showPermissionWizard = true
+                                        } else {
+                                            viewModel.updateSleepLockEnabled(true)
+                                        }
+                                    } else {
+                                        viewModel.updateSleepLockEnabled(false)
+                                    }
+                                }
+                            )
+                        }
+
+                        HorizontalDivider()
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = !lockedByHardcore) { showSleepScheduleDialog = true }
+                                .padding(vertical = 2.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text("就寝锁机时段", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                Text(
+                                    "每晚 ${sleep.bedTimeLabel} 自动锁机 → 次日 ${sleep.wakeTimeLabel} 自动解除",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Text(
+                                if (lockedByHardcore) "已锁定" else "修改",
+                                color = if (lockedByHardcore) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("硬核防熬夜模式", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                Text(
+                                    "开启后就寝时段内不允许提前彻底关闭，只能通过长按 10 秒临时应急放行 5 分钟",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = sleep.hardcoreMode,
+                                enabled = session.phase != FocusPhase.SLEEP_LOCK,
+                                onCheckedChange = { viewModel.updateSleepHardcoreMode(it) }
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = !lockedByHardcore) {
+                                    viewModel.loadInstalledApps()
+                                    showSleepWhitelistDialog = true
+                                }
+                                .padding(vertical = 2.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("夜间极简白名单（与白天学习分开）", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                Text(
+                                    "已额外允许 ${sleep.sleepWhitelistPackages.size} 个应用（电话/闹钟/桌面默认放行）",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Text(
+                                if (lockedByHardcore) "已锁定" else "配置",
+                                color = if (lockedByHardcore) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
                     }
                 }
@@ -615,6 +805,245 @@ fun FocusScreen(
             }
         )
     }
+
+    // Sleep Whitelist Picker Dialog
+    if (showSleepWhitelistDialog) {
+        WhitelistAppsDialog(
+            apps = installedApps,
+            selectedPackages = settings.sleepLock.sleepWhitelistPackages,
+            onToggle = { viewModel.toggleSleepWhitelistPackage(it) },
+            onDismiss = { showSleepWhitelistDialog = false }
+        )
+    }
+
+    // Sleep Schedule Dialog
+    if (showSleepScheduleDialog) {
+        SleepScheduleDialog(
+            initialBedHour = settings.sleepLock.bedHour,
+            initialBedMinute = settings.sleepLock.bedMinute,
+            initialWakeHour = settings.sleepLock.wakeHour,
+            initialWakeMinute = settings.sleepLock.wakeMinute,
+            onDismiss = { showSleepScheduleDialog = false },
+            onConfirm = { bh, bm, wh, wm ->
+                viewModel.updateSleepSchedule(bh, bm, wh, wm)
+                showSleepScheduleDialog = false
+            }
+        )
+    }
+
+    // Sleep 5-min Emergency Pass Dialog (10-second hold OR phrase)
+    if (showSleepEmergencyDialog) {
+        SleepHighFrictionDialog(
+            title = "申请 5 分钟紧急放行",
+            description = "放行后可临时使用其他应用 5 分钟，5 分钟到期后将自动重新锁回夜间就寝锁。",
+            phrase = "我确有急事需要临时解锁五分钟",
+            confirmText = "确认放行 5 分钟",
+            onDismiss = { showSleepEmergencyDialog = false },
+            onConfirmed = {
+                showSleepEmergencyDialog = false
+                viewModel.grantSleepTempUnlock5Min()
+            }
+        )
+    }
+
+    // Sleep Skip Tonight Dialog (only reachable when hardcoreMode == false)
+    if (showSleepSkipDialog) {
+        SleepHighFrictionDialog(
+            title = "提前结束今晚就寝锁？",
+            description = "提前结束会记入今日睡眠复盘并写入发给 AI 的报告。",
+            phrase = "我知道熬夜会影响明天效率但我要结束",
+            confirmText = "确认结束今晚",
+            onDismiss = { showSleepSkipDialog = false },
+            onConfirmed = {
+                showSleepSkipDialog = false
+                viewModel.skipSleepLockTonight()
+            }
+        )
+    }
+}
+
+@Composable
+private fun SleepScheduleDialog(
+    initialBedHour: Int,
+    initialBedMinute: Int,
+    initialWakeHour: Int,
+    initialWakeMinute: Int,
+    onDismiss: () -> Unit,
+    onConfirm: (Int, Int, Int, Int) -> Unit
+) {
+    var bedHourText by remember { mutableStateOf(initialBedHour.toString()) }
+    var bedMinText by remember { mutableStateOf("%02d".format(initialBedMinute)) }
+    var wakeHourText by remember { mutableStateOf(initialWakeHour.toString()) }
+    var wakeMinText by remember { mutableStateOf("%02d".format(initialWakeMinute)) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("设置夜间就寝锁时段") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("快捷预设：", style = MaterialTheme.typography.labelMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        "23:00–07:00" to listOf(23, 0, 7, 0),
+                        "23:30–07:00" to listOf(23, 30, 7, 0),
+                        "00:00–07:30" to listOf(0, 0, 7, 30)
+                    ).forEach { (label, vals) ->
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                bedHourText = vals[0].toString()
+                                bedMinText = "%02d".format(vals[1])
+                                wakeHourText = vals[2].toString()
+                                wakeMinText = "%02d".format(vals[3])
+                            },
+                            label = { Text(label, fontSize = 11.sp) }
+                        )
+                    }
+                }
+                Text("就寝开始时间（24小时制）", style = MaterialTheme.typography.labelMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = bedHourText,
+                        onValueChange = { bedHourText = it.filter { c -> c.isDigit() }.take(2) },
+                        label = { Text("时 (0-23)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = bedMinText,
+                        onValueChange = { bedMinText = it.filter { c -> c.isDigit() }.take(2) },
+                        label = { Text("分 (0-59)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Text("次日解除时间（24小时制）", style = MaterialTheme.typography.labelMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = wakeHourText,
+                        onValueChange = { wakeHourText = it.filter { c -> c.isDigit() }.take(2) },
+                        label = { Text("时 (0-23)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = wakeMinText,
+                        onValueChange = { wakeMinText = it.filter { c -> c.isDigit() }.take(2) },
+                        label = { Text("分 (0-59)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                val bh = (bedHourText.toIntOrNull() ?: initialBedHour).coerceIn(0, 23)
+                val bm = (bedMinText.toIntOrNull() ?: initialBedMinute).coerceIn(0, 59)
+                val wh = (wakeHourText.toIntOrNull() ?: initialWakeHour).coerceIn(0, 23)
+                val wm = (wakeMinText.toIntOrNull() ?: initialWakeMinute).coerceIn(0, 59)
+                onConfirm(bh, bm, wh, wm)
+            }) { Text("保存") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        }
+    )
+}
+
+@Composable
+private fun SleepHighFrictionDialog(
+    title: String,
+    description: String,
+    phrase: String,
+    confirmText: String,
+    onDismiss: () -> Unit,
+    onConfirmed: () -> Unit
+) {
+    var inputPhrase by remember { mutableStateOf("") }
+    var isHolding by remember { mutableStateOf(false) }
+    var holdProgress by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(isHolding) {
+        if (isHolding) {
+            val steps = 100 // 10 seconds (100 * 100ms)
+            for (i in 1..steps) {
+                if (!isHolding) break
+                delay(100L)
+                holdProgress = i / steps.toFloat()
+            }
+            if (isHolding && holdProgress >= 1f) {
+                onConfirmed()
+            }
+        } else {
+            holdProgress = 0f
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .pointerInput(Unit) {
+                            detectTapGestures(
+                                onPress = {
+                                    isHolding = true
+                                    tryAwaitRelease()
+                                    isHolding = false
+                                }
+                            )
+                        }
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            if (isHolding) "继续按住… ${(holdProgress * 100).toInt()}%" else "方式一：长按此处 10 秒确认",
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                        if (holdProgress > 0f) {
+                            Spacer(Modifier.height(8.dp))
+                            LinearProgressIndicator(
+                                progress = { holdProgress },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = inputPhrase,
+                    onValueChange = { inputPhrase = it },
+                    label = { Text("方式二：输入「$phrase」") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = inputPhrase.trim() == phrase,
+                onClick = onConfirmed
+            ) {
+                Text(confirmText)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("算了，去睡觉") }
+        }
+    )
 }
 
 @Composable
