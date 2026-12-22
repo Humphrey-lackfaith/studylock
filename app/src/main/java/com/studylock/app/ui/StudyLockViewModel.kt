@@ -160,7 +160,7 @@ class StudyLockViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun saveDailyReview(date: String, reflection: String, tomorrowHours: Float) {
+    fun saveDailyReview(date: String, reflection: String, tomorrowHours: Float, showToast: Boolean = true) {
         viewModelScope.launch {
             db.dailyReviewDao().upsert(
                 DailyReviewEntity(
@@ -169,7 +169,9 @@ class StudyLockViewModel(application: Application) : AndroidViewModel(applicatio
                     tomorrowPlannedHours = tomorrowHours.coerceIn(0.5f, 18f)
                 )
             )
-            _toastMessages.tryEmit("已保存今日复盘")
+            if (showToast) {
+                _toastMessages.tryEmit("已保存今日复盘")
+            }
         }
     }
 

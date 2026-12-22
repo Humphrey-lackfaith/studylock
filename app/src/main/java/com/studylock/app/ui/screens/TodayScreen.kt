@@ -127,6 +127,17 @@ fun TodayScreen(
         mutableStateOf((dailyReview?.tomorrowPlannedHours ?: 7.0f).toString())
     }
 
+    // Auto-save daily review silently after 600ms of inactivity so edits are never lost
+    LaunchedEffect(selectedDate, reflectionDraft, tomorrowHoursDraft) {
+        val currentStoredReflection = dailyReview?.reflection ?: ""
+        val currentStoredHours = (dailyReview?.tomorrowPlannedHours ?: 7.0f).toString()
+        if (reflectionDraft != currentStoredReflection || tomorrowHoursDraft != currentStoredHours) {
+            kotlinx.coroutines.delay(600L)
+            val h = tomorrowHoursDraft.toFloatOrNull() ?: (dailyReview?.tomorrowPlannedHours ?: 7.0f)
+            viewModel.saveDailyReview(selectedDate, reflectionDraft, h, showToast = false)
+        }
+    }
+
     val today = remember { LocalDate.now() }
     val selectedLocalDate = remember(selectedDate) {
         runCatching { LocalDate.parse(selectedDate) }.getOrElse { today }
@@ -823,7 +834,7 @@ private fun TaskDetailSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = doSave,
         sheetState = sheetState
     ) {
         Column(
@@ -959,10 +970,10 @@ private fun TaskDetailSheet(
                     .padding(bottom = 24.dp),
                 horizontalArrangement = Arrangement.End
             ) {
-                OutlinedButton(onClick = onDismiss) { Text("取消") }
+                OutlinedButton(onClick = onDismiss) { Text("放弃修改") }
                 Spacer(Modifier.width(10.dp))
                 Button(onClick = doSave) {
-                    Text("保存")
+                    Text("保存并关闭")
                 }
             }
         }

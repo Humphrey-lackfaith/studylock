@@ -882,12 +882,15 @@ private fun SleepScheduleDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("快捷预设：", style = MaterialTheme.typography.labelMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(
-                        "23:00–07:00" to listOf(23, 0, 7, 0),
-                        "23:30–07:00" to listOf(23, 30, 7, 0),
-                        "00:00–07:30" to listOf(0, 0, 7, 30)
-                    ).forEach { (label, vals) ->
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(
+                        listOf(
+                            "23:00–07:00" to listOf(23, 0, 7, 0),
+                            "23:30–07:00" to listOf(23, 30, 7, 0),
+                            "00:00–07:30" to listOf(0, 0, 7, 30),
+                            "00:30–07:30" to listOf(0, 30, 7, 30)
+                        )
+                    ) { (label, vals) ->
                         FilterChip(
                             selected = false,
                             onClick = {
@@ -900,7 +903,7 @@ private fun SleepScheduleDialog(
                         )
                     }
                 }
-                Text("就寝开始时间（24小时制）", style = MaterialTheme.typography.labelMedium)
+                Text("就寝开始时间（凌晨请填 0 或 24，如 00:30）", style = MaterialTheme.typography.labelMedium)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = bedHourText,
@@ -938,9 +941,11 @@ private fun SleepScheduleDialog(
         },
         confirmButton = {
             Button(onClick = {
-                val bh = (bedHourText.toIntOrNull() ?: initialBedHour).coerceIn(0, 23)
+                val rawBh = bedHourText.toIntOrNull() ?: initialBedHour
+                val bh = if (rawBh == 24) 0 else rawBh.coerceIn(0, 23)
                 val bm = (bedMinText.toIntOrNull() ?: initialBedMinute).coerceIn(0, 59)
-                val wh = (wakeHourText.toIntOrNull() ?: initialWakeHour).coerceIn(0, 23)
+                val rawWh = wakeHourText.toIntOrNull() ?: initialWakeHour
+                val wh = if (rawWh == 24) 0 else rawWh.coerceIn(0, 23)
                 val wm = (wakeMinText.toIntOrNull() ?: initialWakeMinute).coerceIn(0, 59)
                 onConfirm(bh, bm, wh, wm)
             }) { Text("保存") }
