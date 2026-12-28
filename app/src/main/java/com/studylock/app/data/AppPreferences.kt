@@ -39,10 +39,26 @@ object AlertMode {
 
 @Serializable
 data class SleepNightStat(
-    val nightDate: String, // YYYY-MM-DD of the evening
+    val nightDate: String,
     val blockedCount: Int = 0,
     val emergencyUnlockCount: Int = 0,
     val skippedEarly: Boolean = false
+)
+
+@Serializable
+data class PersistedFocusSession(
+    val phaseName: String = "IDLE",
+    val linkedTaskId: Long = -1L,
+    val linkedSubjectName: String = "",
+    val linkedTaskTitle: String = "",
+    val startWallMs: Long = 0L,
+    val endWallMs: Long = 0L,
+    val totalSeconds: Int = 0,
+    val studyMinutes: Int = 45,
+    val breakMinutes: Int = 10,
+    val strictMode: Boolean = true,
+    val currentRound: Int = 1,
+    val targetRounds: Int = 1
 )
 
 data class SleepLockSettings(
@@ -64,10 +80,8 @@ data class SleepLockSettings(
         val bed = LocalTime.of(bedHour, bedMinute)
         val wake = LocalTime.of(wakeHour, wakeMinute)
         return if (bed.isAfter(wake)) {
-            // Overnight window, e.g., 23:30 -> 07:00
             !current.isBefore(bed) || current.isBefore(wake)
         } else if (bed.isBefore(wake)) {
-            // Same-day window, e.g., 00:30 -> 07:00
             !current.isBefore(bed) && current.isBefore(wake)
         } else {
             false
@@ -98,6 +112,36 @@ data class SleepLockSettings(
     }
 }
 
+data class AntiProcrastinationSettings(
+    val autoLoopEnabled: Boolean = false,
+    val autoLoopRounds: Int = 2,
+    val entertainmentGuardEnabled: Boolean = false,
+    val entertainmentPackages: Set<String> = emptySet(),
+    val entertainmentLimitMinutes: Int = 15,
+    val entertainmentCooldownMinutes: Int = 30,
+    val nudgeEnabled: Boolean = false,
+    val nudgeAutoStartFocus: Boolean = false,
+    val nudgeRivalName: String = "卷王同学",
+    val nudgeTimes: Set<String> = setOf("09:00", "14:30", "19:30"),
+    val customNudgeTemplates: Set<String> = emptySet()
+) {
+    fun buildAllNudgeMessages(): List<String> {
+        val name = nudgeRivalName.ifBlank { "卷王同学" }
+        val builtIn = listOf(
+            "${name}又在卷了，你还不赶快学习！",
+            "紧急情报：${name}刚背完两章重点，你还在刷手机？",
+            "${name}已经在刷真题了，放下手机，现在就开一轮专注！",
+            "再不开始学习，期末绩点就要被${name}甩开一条街啦！",
+            "${name}悄悄多学了 1 小时，点开 StudyLock 立刻反超！",
+            "温馨提示：${name}刚刚又打卡完成了一项任务，轮到你了！"
+        )
+        val customs = customNudgeTemplates
+            .map { it.trim().replace("{name}", name) }
+            .filter { it.isNotEmpty() }
+        return builtIn + customs
+    }
+}
+
 data class FocusSettings(
     val studyMinutes: Int = 45,
     val breakMinutes: Int = 10,
@@ -107,7 +151,8 @@ data class FocusSettings(
     val alertMode: String = AlertMode.STRONG_VIBRATE,
     val customRingtonePath: String = "",
     val customRingtoneName: String = "",
-    val sleepLock: SleepLockSettings = SleepLockSettings()
+    val sleepLock: SleepLockSettings = SleepLockSettings(),
+    val antiProcrastination: AntiProcrastinationSettings = AntiProcrastinationSettings()
 )
 
 class AppPreferences(private val context: Context) {
@@ -134,6 +179,22 @@ class AppPreferences(private val context: Context) {
         private val KEY_SLEEP_SKIP_TONIGHT_KEY = stringPreferencesKey("sleep_skip_tonight_key")
         private val KEY_SLEEP_STATS_JSON = stringPreferencesKey("sleep_stats_json")
 
+        // Persisted active focus session
+        private val KEY_PERSISTED_SESSION_JSON = stringPreferencesKey("persisted_focus_session_json")
+
+        // Anti-procrastination & study nudge keys
+        private val KEY_AUTO_LOOP_ENABLED = booleanPreferencesKey("auto_loop_enabled")
+        private val KEY_AUTO_LOOP_ROUNDS = intPreferencesKey("auto_loop_rounds")
+        private val KEY_ENT_GUARD_ENABLED = booleanPreferencesKey("ent_guard_enabled")
+        private val KEY_ENT_PACKAGES = stringSetPreferencesKey("ent_packages")
+        private val KEY_ENT_LIMIT_MINUTES = intPreferencesKey("ent_limit_minutes")
+        private val KEY_ENT_COOLDOWN_MINUTES = intPreferencesKey("ent_cooldown_minutes")
+        private val KEY_NUDGE_ENABLED = booleanPreferencesKey("nudge_enabled")
+        private val KEY_NUDGE_AUTO_FOCUS = booleanPreferencesKey("nudge_auto_focus")
+        private val KEY_NUDGE_RIVAL_NAME = stringPreferencesKey("nudge_rival_name")
+        private val KEY_NUDGE_TIMES = stringSetPreferencesKey("nudge_times")
+        private val KEY_NUDGE_CUSTOM_TEMPLATES = stringSetPreferencesKey("nudge_custom_templates")
+
         private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     }
 
@@ -157,6 +218,19 @@ class AppPreferences(private val context: Context) {
                 sleepWhitelistPackages = prefs[KEY_SLEEP_WHITELIST] ?: emptySet(),
                 tempUnlockUntilWallMs = prefs[KEY_SLEEP_TEMP_UNLOCK_UNTIL] ?: 0L,
                 skipTonightKey = prefs[KEY_SLEEP_SKIP_TONIGHT_KEY] ?: ""
+            ),
+            antiProcrastination = AntiProcrastinationSettings(
+                autoLoopEnabled = prefs[KEY_AUTO_LOOP_ENABLED] ?: false,
+                autoLoopRounds = prefs[KEY_AUTO_LOOP_ROUNDS] ?: 2,
+                entertainmentGuardEnabled = prefs[KEY_ENT_GUARD_ENABLED] ?: false,
+                entertainmentPackages = prefs[KEY_ENT_PACKAGES] ?: emptySet(),
+                entertainmentLimitMinutes = prefs[KEY_ENT_LIMIT_MINUTES] ?: 15,
+                entertainmentCooldownMinutes = prefs[KEY_ENT_COOLDOWN_MINUTES] ?: 30,
+                nudgeEnabled = prefs[KEY_NUDGE_ENABLED] ?: false,
+                nudgeAutoStartFocus = prefs[KEY_NUDGE_AUTO_FOCUS] ?: false,
+                nudgeRivalName = prefs[KEY_NUDGE_RIVAL_NAME] ?: "卷王同学",
+                nudgeTimes = prefs[KEY_NUDGE_TIMES] ?: setOf("09:00", "14:30", "19:30"),
+                customNudgeTemplates = prefs[KEY_NUDGE_CUSTOM_TEMPLATES] ?: emptySet()
             )
         )
     }
@@ -170,6 +244,20 @@ class AppPreferences(private val context: Context) {
     suspend fun getSettings(): FocusSettings = settingsFlow.first()
 
     suspend fun getSleepStats(): Map<String, SleepNightStat> = sleepStatsFlow.first()
+
+    suspend fun getPersistedSession(): PersistedFocusSession? {
+        val raw = context.dataStore.data.map { it[KEY_PERSISTED_SESSION_JSON].orEmpty() }.first()
+        if (raw.isBlank()) return null
+        return runCatching { json.decodeFromString<PersistedFocusSession>(raw) }.getOrNull()
+    }
+
+    suspend fun savePersistedSession(session: PersistedFocusSession) {
+        context.dataStore.edit { it[KEY_PERSISTED_SESSION_JSON] = json.encodeToString(session) }
+    }
+
+    suspend fun clearPersistedSession() {
+        context.dataStore.edit { it.remove(KEY_PERSISTED_SESSION_JSON) }
+    }
 
     suspend fun isSeeded(): Boolean = context.dataStore.data.map { it[KEY_SEEDED] ?: false }.first()
 
@@ -206,10 +294,6 @@ class AppPreferences(private val context: Context) {
         }
     }
 
-    suspend fun updateWhitelist(packages: Set<String>) {
-        context.dataStore.edit { it[KEY_WHITELIST] = packages }
-    }
-
     suspend fun toggleWhitelistPackage(packageName: String) {
         context.dataStore.edit { prefs ->
             val current = prefs[KEY_WHITELIST]?.toMutableSet() ?: mutableSetOf()
@@ -222,9 +306,7 @@ class AppPreferences(private val context: Context) {
     suspend fun updateSleepLockEnabled(enabled: Boolean) {
         context.dataStore.edit {
             it[KEY_SLEEP_ENABLED] = enabled
-            if (!enabled) {
-                it[KEY_SLEEP_TEMP_UNLOCK_UNTIL] = 0L
-            }
+            if (!enabled) it[KEY_SLEEP_TEMP_UNLOCK_UNTIL] = 0L
         }
     }
 
@@ -276,9 +358,77 @@ class AppPreferences(private val context: Context) {
                 emergencyUnlockCount = existing.emergencyUnlockCount + addEmergencyUnlock,
                 skippedEarly = existing.skippedEarly || markSkippedEarly
             )
-            // Keep latest 60 nights
             val trimmed = map.entries.sortedByDescending { it.key }.take(60).associate { it.key to it.value }
             prefs[KEY_SLEEP_STATS_JSON] = json.encodeToString(trimmed)
+        }
+    }
+
+    // Anti-procrastination & Study Nudge mutators
+    suspend fun updateAutoLoop(enabled: Boolean, rounds: Int) {
+        context.dataStore.edit {
+            it[KEY_AUTO_LOOP_ENABLED] = enabled
+            it[KEY_AUTO_LOOP_ROUNDS] = rounds.coerceIn(2, 6)
+        }
+    }
+
+    suspend fun updateEntertainmentGuard(enabled: Boolean, limitMinutes: Int) {
+        context.dataStore.edit {
+            it[KEY_ENT_GUARD_ENABLED] = enabled
+            it[KEY_ENT_LIMIT_MINUTES] = limitMinutes.coerceIn(1, 120)
+        }
+    }
+
+    suspend fun toggleEntertainmentPackage(packageName: String) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[KEY_ENT_PACKAGES]?.toMutableSet() ?: mutableSetOf()
+            if (current.contains(packageName)) current.remove(packageName) else current.add(packageName)
+            prefs[KEY_ENT_PACKAGES] = current
+        }
+    }
+
+    suspend fun updateNudgeSettings(
+        enabled: Boolean,
+        autoStartFocus: Boolean,
+        rivalName: String
+    ) {
+        context.dataStore.edit {
+            it[KEY_NUDGE_ENABLED] = enabled
+            it[KEY_NUDGE_AUTO_FOCUS] = autoStartFocus
+            it[KEY_NUDGE_RIVAL_NAME] = rivalName.trim().ifEmpty { "卷王同学" }
+        }
+    }
+
+    suspend fun addNudgeTime(timeHHmm: String) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[KEY_NUDGE_TIMES]?.toMutableSet() ?: mutableSetOf("09:00", "14:30", "19:30")
+            current.add(timeHHmm)
+            prefs[KEY_NUDGE_TIMES] = current
+        }
+    }
+
+    suspend fun removeNudgeTime(timeHHmm: String) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[KEY_NUDGE_TIMES]?.toMutableSet() ?: mutableSetOf()
+            current.remove(timeHHmm)
+            prefs[KEY_NUDGE_TIMES] = current
+        }
+    }
+
+    suspend fun addCustomNudgeTemplate(template: String) {
+        val trimmed = template.trim()
+        if (trimmed.isEmpty()) return
+        context.dataStore.edit { prefs ->
+            val current = prefs[KEY_NUDGE_CUSTOM_TEMPLATES]?.toMutableSet() ?: mutableSetOf()
+            current.add(trimmed)
+            prefs[KEY_NUDGE_CUSTOM_TEMPLATES] = current
+        }
+    }
+
+    suspend fun removeCustomNudgeTemplate(template: String) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[KEY_NUDGE_CUSTOM_TEMPLATES]?.toMutableSet() ?: mutableSetOf()
+            current.remove(template)
+            prefs[KEY_NUDGE_CUSTOM_TEMPLATES] = current
         }
     }
 }

@@ -28,6 +28,7 @@ import com.studylock.app.service.FocusPhase
 import com.studylock.app.service.FocusSessionManager
 import com.studylock.app.service.FocusSessionState
 import com.studylock.app.service.FocusTimerService
+import com.studylock.app.service.SleepAlarmReceiver
 import com.studylock.app.service.SleepLockScheduler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -109,13 +110,26 @@ class StudyLockViewModel(application: Application) : AndroidViewModel(applicatio
             }
             if (settings.sleepLock.enabled) {
                 SleepLockScheduler.rescheduleAlarms(getApplication(), settings.sleepLock)
-                val nightKey = settings.sleepLock.currentNightKey()
-                val skipped = !settings.sleepLock.hardcoreMode && settings.sleepLock.skipTonightKey == nightKey
-                if (settings.sleepLock.isInSleepWindow() && !skipped &&
-                    FocusSessionManager.state.value.phase == FocusPhase.IDLE
-                ) {
-                    FocusTimerService.startSleepLock(getApplication())
-                }
+            }
+            if (settings.antiProcrastination.nudgeEnabled) {
+                SleepLockScheduler.rescheduleStudyNudge(getApplication(), settings.antiProcrastination)
+            }
+
+            // Restore persisted focus/break session, or start SleepLock / Entertainment Guard if needed
+            val savedSession = prefs.getPersistedSession()
+            val hasPersistedActive = savedSession != null &&
+                (savedSession.phaseName == FocusPhase.STUDYING.name || savedSession.phaseName == FocusPhase.BREAKING.name)
+            val nightKey = settings.sleepLock.currentNightKey()
+            val shouldStartSleep = settings.sleepLock.enabled &&
+                settings.sleepLock.isInSleepWindow() &&
+                (settings.sleepLock.hardcoreMode || settings.sleepLock.skipTonightKey != nightKey)
+            val shouldStartGuard = settings.antiProcrastination.entertainmentGuardEnabled &&
+                settings.antiProcrastination.entertainmentPackages.isNotEmpty()
+
+            if (FocusSessionManager.state.value.phase == FocusPhase.IDLE &&
+                (hasPersistedActive || shouldStartSleep || shouldStartGuard)
+            ) {
+                FocusTimerService.restoreOrRevive(getApplication())
             }
         }
     }
@@ -144,12 +158,20 @@ class StudyLockViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun saveTask(task: StudyTaskEntity) {
+    fun saveTask(task: StudyTaskEntity, initialActualMinutes: Int? = null) {
         viewModelScope.launch {
             if (task.id == 0L) {
                 db.studyTaskDao().insert(task)
             } else {
-                db.studyTaskDao().update(task)
+                // Preserve any focus minutes added in background while the edit sheet was open!
+                val latest = db.studyTaskDao().getById(task.id)
+                val mergedActual = if (latest != null && initialActualMinutes != null) {
+                    val userDelta = task.actualMinutes - initialActualMinutes
+                    (latest.actualMinutes + userDelta).coerceAtLeast(0)
+                } else {
+                    task.actualMinutes
+                }
+                db.studyTaskDao().update(task.copy(actualMinutes = mergedActual))
             }
         }
     }
@@ -471,6 +493,97 @@ class StudyLockViewModel(application: Application) : AndroidViewModel(applicatio
             FocusTimerService.stopSleepLockIfActive(getApplication(), isWakeup = false)
             _toastMessages.tryEmit("已提前结束今晚就寝锁")
         }
+    }
+
+    // Anti-procrastination & Funny Study Nudge actions
+    fun updateAutoLoop(enabled: Boolean, rounds: Int) {
+        viewModelScope.launch {
+            prefs.updateAutoLoop(enabled, rounds)
+            if (enabled) {
+                _toastMessages.tryEmit("已开启连环番茄：休息结束将自动连刷 $rounds 轮")
+            }
+        }
+    }
+
+    fun updateEntertainmentGuard(enabled: Boolean, limitMinutes: Int) {
+        viewModelScope.launch {
+            prefs.updateEntertainmentGuard(enabled, limitMinutes)
+            val updated = prefs.getSettings().antiProcrastination
+            if (enabled && updated.entertainmentPackages.isNotEmpty()) {
+                FocusTimerService.startGuardMonitor(getApplication())
+                _toastMessages.tryEmit("防贪玩守卫已开启：连刷超 $limitMinutes 分钟将强制冷却")
+            } else if (!enabled) {
+                FocusTimerService.stopGuardMonitorIfActive(getApplication())
+                _toastMessages.tryEmit("已关闭娱乐超时守卫")
+            }
+        }
+    }
+
+    fun toggleEntertainmentPackage(pkg: String) {
+        viewModelScope.launch {
+            prefs.toggleEntertainmentPackage(pkg)
+            val updated = prefs.getSettings().antiProcrastination
+            if (updated.entertainmentGuardEnabled) {
+                if (updated.entertainmentPackages.isNotEmpty()) {
+                    FocusTimerService.startGuardMonitor(getApplication())
+                } else {
+                    FocusTimerService.stopGuardMonitorIfActive(getApplication())
+                }
+            }
+        }
+    }
+
+    fun updateNudgeSettings(enabled: Boolean, autoStartFocus: Boolean, rivalName: String) {
+        viewModelScope.launch {
+            prefs.updateNudgeSettings(enabled, autoStartFocus, rivalName)
+            val updated = prefs.getSettings().antiProcrastination
+            if (updated.nudgeEnabled) {
+                SleepLockScheduler.rescheduleStudyNudge(getApplication(), updated)
+            } else {
+                SleepLockScheduler.cancelStudyNudge(getApplication())
+            }
+        }
+    }
+
+    fun addNudgeTime(hhmm: String) {
+        viewModelScope.launch {
+            prefs.addNudgeTime(hhmm)
+            val updated = prefs.getSettings().antiProcrastination
+            if (updated.nudgeEnabled) {
+                SleepLockScheduler.rescheduleStudyNudge(getApplication(), updated)
+            }
+            _toastMessages.tryEmit("已添加提醒时间：$hhmm")
+        }
+    }
+
+    fun removeNudgeTime(hhmm: String) {
+        viewModelScope.launch {
+            prefs.removeNudgeTime(hhmm)
+            val updated = prefs.getSettings().antiProcrastination
+            if (updated.nudgeEnabled) {
+                SleepLockScheduler.rescheduleStudyNudge(getApplication(), updated)
+            }
+        }
+    }
+
+    fun addCustomNudgeTemplate(template: String) {
+        viewModelScope.launch {
+            prefs.addCustomNudgeTemplate(template)
+            _toastMessages.tryEmit("已添加自定义趣味提示词")
+        }
+    }
+
+    fun removeCustomNudgeTemplate(template: String) {
+        viewModelScope.launch {
+            prefs.removeCustomNudgeTemplate(template)
+        }
+    }
+
+    fun sendTestNudgeNotification() {
+        val anti = focusSettings.value.antiProcrastination
+        val msg = anti.buildAllNudgeMessages().random()
+        SleepAlarmReceiver.postFunnyNudgeNotification(getApplication(), msg)
+        _toastMessages.tryEmit("已发送一条测试督学提醒！")
     }
 
     fun toggleWhitelistPackage(pkg: String) {

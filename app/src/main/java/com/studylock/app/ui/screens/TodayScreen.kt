@@ -365,12 +365,13 @@ fun TodayScreen(
 
     // Edit / Check-in BottomSheet
     editingTask?.let { task ->
+        val initialActual = remember(task.id) { task.actualMinutes }
         TaskDetailSheet(
             task = task,
             subjects = subjects,
             onDismiss = { editingTask = null },
             onSave = { updated ->
-                viewModel.saveTask(updated)
+                viewModel.saveTask(updated, initialActualMinutes = initialActual)
                 editingTask = null
             },
             onDelete = {

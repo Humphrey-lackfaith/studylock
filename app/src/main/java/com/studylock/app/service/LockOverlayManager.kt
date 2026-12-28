@@ -21,10 +21,12 @@ import com.studylock.app.MainActivity
 
 class LockOverlayManager(private val context: Context) {
 
+    private enum class OverlayStyle { STUDY, SLEEP, ENTERTAINMENT }
+
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val mainHandler = Handler(Looper.getMainLooper())
     private var overlayView: View? = null
-    private var isSleepStyle: Boolean = false
+    private var currentStyle: OverlayStyle? = null
     private var countdownView: TextView? = null
     private var taskView: TextView? = null
     private var blockedAppView: TextView? = null
@@ -46,11 +48,11 @@ class LockOverlayManager(private val context: Context) {
     ) {
         if (!Settings.canDrawOverlays(context)) return
         mainHandler.post {
-            if (overlayView != null && isSleepStyle) {
+            if (overlayView != null && currentStyle != OverlayStyle.STUDY) {
                 removeOverlaySync()
             }
             if (overlayView == null) {
-                isSleepStyle = false
+                currentStyle = OverlayStyle.STUDY
                 createAndAttachStudyOverlay(taskTitle, subjectName, remainingText, blockedAppLabel)
             } else {
                 countdownView?.text = remainingText
@@ -68,11 +70,11 @@ class LockOverlayManager(private val context: Context) {
     ) {
         if (!Settings.canDrawOverlays(context)) return
         mainHandler.post {
-            if (overlayView != null && !isSleepStyle) {
+            if (overlayView != null && currentStyle != OverlayStyle.SLEEP) {
                 removeOverlaySync()
             }
             if (overlayView == null) {
-                isSleepStyle = true
+                currentStyle = OverlayStyle.SLEEP
                 createAndAttachSleepOverlay(currentTimeText, sleepHoursLeftText, wakeTimeLabel, blockedAppLabel)
             } else {
                 countdownView?.text = currentTimeText
@@ -82,8 +84,36 @@ class LockOverlayManager(private val context: Context) {
         }
     }
 
+    fun showOrUpdateEntertainmentOverlay(
+        appLabel: String,
+        nudgeHeadline: String,
+        cooldownMinutesLeft: Int,
+        studyMinutes: Int,
+        onStartFocusNow: () -> Unit
+    ) {
+        if (!Settings.canDrawOverlays(context)) return
+        mainHandler.post {
+            if (overlayView != null && currentStyle != OverlayStyle.ENTERTAINMENT) {
+                removeOverlaySync()
+            }
+            if (overlayView == null) {
+                currentStyle = OverlayStyle.ENTERTAINMENT
+                createAndAttachEntertainmentOverlay(
+                    appLabel,
+                    nudgeHeadline,
+                    cooldownMinutesLeft,
+                    studyMinutes,
+                    onStartFocusNow
+                )
+            } else {
+                blockedAppView?.text = "已强制冷却：$appLabel（剩余约 $cooldownMinutesLeft 分钟）"
+                taskView?.text = nudgeHeadline
+            }
+        }
+    }
+
     fun updateCountdown(remainingText: String) {
-        if (overlayView == null || isSleepStyle) return
+        if (overlayView == null || currentStyle != OverlayStyle.STUDY) return
         mainHandler.post {
             countdownView?.text = remainingText
         }
@@ -98,6 +128,7 @@ class LockOverlayManager(private val context: Context) {
             runCatching { windowManager.removeView(view) }
         }
         overlayView = null
+        currentStyle = null
         countdownView = null
         taskView = null
         blockedAppView = null
@@ -276,11 +307,7 @@ class LockOverlayManager(private val context: Context) {
             }
             setOnClickListener {
                 dismiss()
-                val homeIntent = Intent(Intent.ACTION_MAIN).apply {
-                    addCategory(Intent.CATEGORY_HOME)
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                context.startActivity(homeIntent)
+                goHome()
             }
         }
         root.addView(sleepBtn)
@@ -299,6 +326,100 @@ class LockOverlayManager(private val context: Context) {
         root.addView(emergencyBtn)
 
         attachOverlayView(root)
+    }
+
+    private fun createAndAttachEntertainmentOverlay(
+        appLabel: String,
+        nudgeHeadline: String,
+        cooldownMinutesLeft: Int,
+        studyMinutes: Int,
+        onStartFocusNow: () -> Unit
+    ) {
+        val density = context.resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * density).toInt()
+
+        val root = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.parseColor("#F51E1410"))
+            setPadding(dp(28), dp(48), dp(28), dp(48))
+        }
+
+        val badge = TextView(context).apply {
+            text = "⚡ 娱乐超时 · 防贪玩拦截"
+            setTextColor(Color.parseColor("#FDE68A"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#33F59E0B"))
+                cornerRadius = dp(20).toFloat()
+            }
+        }
+        root.addView(badge)
+
+        val blockedTv = TextView(context).apply {
+            text = "已强制冷却：$appLabel（剩余约 $cooldownMinutesLeft 分钟）"
+            setTextColor(Color.parseColor("#FCA5A5"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(16), 0, 0)
+        }
+        blockedAppView = blockedTv
+        root.addView(blockedTv)
+
+        val headlineTv = TextView(context).apply {
+            text = nudgeHeadline
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(24), dp(10), dp(36))
+        }
+        taskView = headlineTv
+        root.addView(headlineTv)
+
+        val startFocusBtn = Button(context).apply {
+            text = "一键开启 $studyMinutes 分钟专注锁机"
+            setTextColor(Color.parseColor("#064E3B"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            typeface = Typeface.DEFAULT_BOLD
+            isAllCaps = false
+            setPadding(dp(28), dp(14), dp(28), dp(14))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#6EE7B7"))
+                cornerRadius = dp(28).toFloat()
+            }
+            setOnClickListener {
+                dismiss()
+                onStartFocusNow()
+                openMainActivity()
+            }
+        }
+        root.addView(startFocusBtn)
+
+        val backHomeTv = TextView(context).apply {
+            text = "先返回桌面"
+            setTextColor(Color.parseColor("#94A3B8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            gravity = Gravity.CENTER
+            setPadding(dp(16), dp(22), dp(16), dp(8))
+            setOnClickListener {
+                dismiss()
+                goHome()
+            }
+        }
+        root.addView(backHomeTv)
+
+        attachOverlayView(root)
+    }
+
+    private fun goHome() {
+        val homeIntent = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_HOME)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(homeIntent)
     }
 
     private fun openMainActivity() {

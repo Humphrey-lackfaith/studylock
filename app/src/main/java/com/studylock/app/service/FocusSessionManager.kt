@@ -8,7 +8,8 @@ enum class FocusPhase {
     IDLE,
     STUDYING,
     BREAKING,
-    SLEEP_LOCK
+    SLEEP_LOCK,
+    GUARD_MONITOR
 }
 
 data class FocusSessionState(
@@ -22,6 +23,8 @@ data class FocusSessionState(
     val remainingSeconds: Int = 45 * 60,
     val elapsedStudySeconds: Int = 0,
     val strictMode: Boolean = true,
+    val currentRound: Int = 1,
+    val targetRounds: Int = 1,
     val lastBlockedPackage: String? = null,
     // SleepLock live state
     val sleepWakeTimeLabel: String = "07:00",
@@ -62,7 +65,9 @@ object FocusSessionManager {
             totalSeconds = studyMinutes * 60,
             remainingSeconds = studyMinutes * 60,
             elapsedStudySeconds = 0,
-            strictMode = strictMode
+            strictMode = strictMode,
+            currentRound = 1,
+            targetRounds = 1
         )
     }
 }

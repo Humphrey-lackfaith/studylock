@@ -24,13 +24,18 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Vibration
@@ -122,6 +127,9 @@ fun FocusScreen(
     var showSleepScheduleDialog by remember { mutableStateOf(false) }
     var showSleepEmergencyDialog by remember { mutableStateOf(false) }
     var showSleepSkipDialog by remember { mutableStateOf(false) }
+    var showEntertainmentAppsDialog by remember { mutableStateOf(false) }
+    var showAddNudgeTimeDialog by remember { mutableStateOf(false) }
+    var showAddNudgePhraseDialog by remember { mutableStateOf(false) }
     var showCustomTimeDialog by remember { mutableStateOf(false) }
     var showStrictExitDialog by remember { mutableStateOf(false) }
 
@@ -233,10 +241,12 @@ fun FocusScreen(
                             .padding(24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
+                        val roundBadge = if (session.targetRounds > 1) " · 第 ${session.currentRound}/${session.targetRounds} 轮" else ""
                         val phaseLabel = when (session.phase) {
-                            FocusPhase.STUDYING -> "🔒 专注锁机中（白名单外已拦截）"
-                            FocusPhase.BREAKING -> "☕ 休息倒计时（应用锁已解除）"
+                            FocusPhase.STUDYING -> "🔒 专注锁机中$roundBadge（白名单外已拦截）"
+                            FocusPhase.BREAKING -> "☕ 休息倒计时$roundBadge（应用锁已解除）"
                             FocusPhase.SLEEP_LOCK -> "🌙 夜间防熬夜就寝锁生效中"
+                            FocusPhase.GUARD_MONITOR -> "⚡ 娱乐防沉迷守卫运行中 · 可随时开始专注"
                             FocusPhase.IDLE -> "准备开始新一轮专注"
                         }
                         Text(
@@ -353,7 +363,7 @@ fun FocusScreen(
                         Spacer(Modifier.height(22.dp))
 
                         when (session.phase) {
-                            FocusPhase.IDLE -> {
+                            FocusPhase.IDLE, FocusPhase.GUARD_MONITOR -> {
                                 Button(
                                     onClick = {
                                         permissionStatus = PermissionHelper.checkStatus(context)
@@ -369,7 +379,10 @@ fun FocusScreen(
                                 ) {
                                     Icon(Icons.Default.PlayArrow, contentDescription = null)
                                     Spacer(Modifier.width(6.dp))
-                                    Text("开始专注并锁机（${settings.studyMinutes} 分钟）", fontSize = 16.sp)
+                                    val loopText = if (settings.antiProcrastination.autoLoopEnabled) {
+                                        " · 连刷${settings.antiProcrastination.autoLoopRounds}轮"
+                                    } else ""
+                                    Text("开始专注并锁机（${settings.studyMinutes} 分钟$loopText）", fontSize = 15.sp)
                                 }
                             }
                             FocusPhase.STUDYING -> {
@@ -410,8 +423,8 @@ fun FocusScreen(
                 }
             }
 
-            // 3. Linked Task Selector (only editable when IDLE)
-            if (session.phase == FocusPhase.IDLE) {
+            // 3. Linked Task Selector (only editable when IDLE or GUARD_MONITOR)
+            if (session.phase == FocusPhase.IDLE || session.phase == FocusPhase.GUARD_MONITOR) {
                 item(key = "task_selector") {
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(14.dp)) {
@@ -553,6 +566,238 @@ fun FocusScreen(
                                     TextButton(onClick = { viewModel.resetDefaultRingtone() }) {
                                         Text("恢复默认")
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 5.2 Anti-Procrastination & Funny Study Nudge Card
+            item(key = "anti_procrastination_card") {
+                val anti = settings.antiProcrastination
+                var rivalNameDraft by remember(anti.nudgeRivalName) { mutableStateOf(anti.nudgeRivalName) }
+
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Bolt, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary)
+                            Spacer(Modifier.width(8.dp))
+                            Text("防贪玩与趣味督学", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        }
+
+                        // Scheme C: Auto-Loop Pomodoro
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Default.Repeat, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                                Spacer(Modifier.width(6.dp))
+                                Column {
+                                    Text("连环番茄（休息完自动续锁）", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                    Text(
+                                        "防止休息刷手机回不来，休息结束自动开下一轮",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = anti.autoLoopEnabled,
+                                onCheckedChange = { viewModel.updateAutoLoop(it, anti.autoLoopRounds) }
+                            )
+                        }
+                        if (anti.autoLoopEnabled) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text("连续轮数：", style = MaterialTheme.typography.bodySmall)
+                                listOf(2, 3, 4).forEach { r ->
+                                    FilterChip(
+                                        selected = anti.autoLoopRounds == r,
+                                        onClick = { viewModel.updateAutoLoop(true, r) },
+                                        label = { Text("${r}轮") }
+                                    )
+                                }
+                            }
+                        }
+
+                        HorizontalDivider()
+
+                        // Scheme A + Funny Study Nudge
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Default.Campaign, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                                Spacer(Modifier.width(6.dp))
+                                Column {
+                                    Text("趣味督学提醒（定时催学）", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                    Text(
+                                        "到点发趣味消息催你学习，支持自定义卷王同学名字",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = anti.nudgeEnabled,
+                                onCheckedChange = {
+                                    viewModel.updateNudgeSettings(it, anti.nudgeAutoStartFocus, rivalNameDraft)
+                                }
+                            )
+                        }
+
+                        if (anti.nudgeEnabled) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                OutlinedTextField(
+                                    value = rivalNameDraft,
+                                    onValueChange = { rivalNameDraft = it },
+                                    label = { Text("卷王同学名字（如：张三）") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                FilledTonalButton(
+                                    onClick = {
+                                        viewModel.updateNudgeSettings(true, anti.nudgeAutoStartFocus, rivalNameDraft)
+                                    }
+                                ) { Text("保存") }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("到点自动开启专注锁机", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        "开启后不用手动点，到提醒时间直接自动锁机",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = anti.nudgeAutoStartFocus,
+                                    onCheckedChange = {
+                                        viewModel.updateNudgeSettings(true, it, rivalNameDraft)
+                                    }
+                                )
+                            }
+
+                            // Reminder time chips
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(anti.nudgeTimes.sorted()) { t ->
+                                    FilterChip(
+                                        selected = true,
+                                        onClick = { viewModel.removeNudgeTime(t) },
+                                        label = { Text(t) },
+                                        trailingIcon = {
+                                            Icon(Icons.Default.Close, contentDescription = "删除", modifier = Modifier.size(14.dp))
+                                        }
+                                    )
+                                }
+                                item {
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = { showAddNudgeTimeDialog = true },
+                                        label = { Text("+ 添加时间") }
+                                    )
+                                }
+                            }
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = { showAddNudgePhraseDialog = true },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("自定义提示词 (${anti.customNudgeTemplates.size})")
+                                }
+                                FilledTonalButton(
+                                    onClick = {
+                                        viewModel.updateNudgeSettings(true, anti.nudgeAutoStartFocus, rivalNameDraft)
+                                        viewModel.sendTestNudgeNotification()
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Text("测试发一条")
+                                }
+                            }
+                        }
+
+                        HorizontalDivider()
+
+                        // Scheme B: Entertainment App Overtime Guard
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("娱乐 App 刷超时强制冷却", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                Text(
+                                    "连续刷勾选的娱乐 App 超时后强制冷却 30 分钟，并弹出一键开启专注页",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = anti.entertainmentGuardEnabled,
+                                onCheckedChange = { wantEnable ->
+                                    if (wantEnable) {
+                                        permissionStatus = PermissionHelper.checkStatus(context)
+                                        if (!permissionStatus.allCoreGranted) {
+                                            showPermissionWizard = true
+                                        } else {
+                                            viewModel.updateEntertainmentGuard(true, anti.entertainmentLimitMinutes)
+                                        }
+                                    } else {
+                                        viewModel.updateEntertainmentGuard(false, anti.entertainmentLimitMinutes)
+                                    }
+                                }
+                            )
+                        }
+
+                        if (anti.entertainmentGuardEnabled) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        viewModel.loadInstalledApps()
+                                        showEntertainmentAppsDialog = true
+                                    }
+                                    .padding(vertical = 2.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "易沉迷娱乐 App：已选 ${anti.entertainmentPackages.size} 个",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                Text("选择应用", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text("单次上限：", style = MaterialTheme.typography.bodySmall)
+                                listOf(10, 15, 20, 30).forEach { min ->
+                                    FilterChip(
+                                        selected = anti.entertainmentLimitMinutes == min,
+                                        onClick = { viewModel.updateEntertainmentGuard(true, min) },
+                                        label = { Text("${min}分") }
+                                    )
                                 }
                             }
                         }
@@ -842,6 +1087,107 @@ fun FocusScreen(
             onConfirmed = {
                 showSleepEmergencyDialog = false
                 viewModel.grantSleepTempUnlock5Min()
+            }
+        )
+    }
+
+    // Entertainment Blacklist Picker Dialog
+    if (showEntertainmentAppsDialog) {
+        WhitelistAppsDialog(
+            apps = installedApps,
+            selectedPackages = settings.antiProcrastination.entertainmentPackages,
+            onToggle = { viewModel.toggleEntertainmentPackage(it) },
+            onDismiss = { showEntertainmentAppsDialog = false }
+        )
+    }
+
+    // Add Nudge Time Dialog
+    if (showAddNudgeTimeDialog) {
+        var hText by remember { mutableStateOf("14") }
+        var mText by remember { mutableStateOf("30") }
+        AlertDialog(
+            onDismissRequest = { showAddNudgeTimeDialog = false },
+            title = { Text("添加定时督学提醒时间") },
+            text = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = hText,
+                        onValueChange = { hText = it.filter { c -> c.isDigit() }.take(2) },
+                        label = { Text("时 (0-23)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = mText,
+                        onValueChange = { mText = it.filter { c -> c.isDigit() }.take(2) },
+                        label = { Text("分 (0-59)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val h = (hText.toIntOrNull() ?: 14).coerceIn(0, 23)
+                    val m = (mText.toIntOrNull() ?: 30).coerceIn(0, 59)
+                    viewModel.addNudgeTime("%02d:%02d".format(h, m))
+                    showAddNudgeTimeDialog = false
+                }) { Text("添加") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddNudgeTimeDialog = false }) { Text("取消") }
+            }
+        )
+    }
+
+    // Add Custom Nudge Phrase Dialog
+    if (showAddNudgePhraseDialog) {
+        var phraseDraft by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showAddNudgePhraseDialog = false },
+            title = { Text("自定义趣味督学提示词") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "支持用 {name} 代表上面填写的卷王同学名字，例如：「{name}又在卷了，你赶快学习！」",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = phraseDraft,
+                        onValueChange = { phraseDraft = it },
+                        label = { Text("输入你的专属督学文案") },
+                        minLines = 2,
+                        maxLines = 3,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (settings.antiProcrastination.customNudgeTemplates.isNotEmpty()) {
+                        HorizontalDivider()
+                        Text("已添加（点击可删除）：", style = MaterialTheme.typography.labelSmall)
+                        settings.antiProcrastination.customNudgeTemplates.forEach { tpl ->
+                            Text(
+                                text = "• $tpl",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { viewModel.removeCustomNudgeTemplate(tpl) }
+                                    .padding(vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = phraseDraft.isNotBlank(),
+                    onClick = {
+                        viewModel.addCustomNudgeTemplate(phraseDraft)
+                        showAddNudgePhraseDialog = false
+                    }
+                ) { Text("添加") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddNudgePhraseDialog = false }) { Text("关闭") }
             }
         )
     }

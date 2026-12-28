@@ -1,14 +1,48 @@
 package com.studylock.app.service
 
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import androidx.core.app.NotificationCompat
+import com.studylock.app.MainActivity
+import com.studylock.app.R
+import com.studylock.app.StudyLockApplication
 import com.studylock.app.data.AppPreferences
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 class SleepAlarmReceiver : BroadcastReceiver() {
+
+    companion object {
+        private const val NOTIFICATION_ID_NUDGE = 1003
+
+        fun postFunnyNudgeNotification(context: Context, message: String) {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val openIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val pi = PendingIntent.getActivity(
+                context,
+                10,
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val notif = NotificationCompat.Builder(context, StudyLockApplication.CHANNEL_ALERTS)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentTitle("📢 StudyLock 督学警报")
+                .setContentText(message)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+                .setAutoCancel(true)
+                .setContentIntent(pi)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .build()
+            nm.notify(NOTIFICATION_ID_NUDGE, notif)
+            AlertSoundManager.testVibration(context)
+        }
+    }
 
     override fun onReceive(context: Context, intent: Intent?) {
         val action = intent?.action ?: return
@@ -17,34 +51,72 @@ class SleepAlarmReceiver : BroadcastReceiver() {
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 val prefs = AppPreferences(context)
-                val settings = prefs.getSettings().sleepLock
+                val fullSettings = prefs.getSettings()
+                val sleep = fullSettings.sleepLock
+                val anti = fullSettings.antiProcrastination
+
                 when (action) {
                     Intent.ACTION_BOOT_COMPLETED -> {
-                        if (settings.enabled) {
-                            SleepLockScheduler.rescheduleAlarms(context, settings)
-                            val nightKey = settings.currentNightKey()
-                            if (settings.isInSleepWindow() && settings.skipTonightKey != nightKey) {
+                        if (sleep.enabled) {
+                            SleepLockScheduler.rescheduleAlarms(context, sleep)
+                            val nightKey = sleep.currentNightKey()
+                            if (sleep.isInSleepWindow() && (sleep.hardcoreMode || sleep.skipTonightKey != nightKey)) {
                                 FocusTimerService.startSleepLock(context)
                             }
                         }
+                        if (anti.nudgeEnabled) {
+                            SleepLockScheduler.rescheduleStudyNudge(context, anti)
+                        }
+                        if (anti.entertainmentGuardEnabled && anti.entertainmentPackages.isNotEmpty() &&
+                            FocusSessionManager.state.value.phase == FocusPhase.IDLE
+                        ) {
+                            FocusTimerService.startGuardMonitor(context)
+                        }
+                    }
+                    SleepLockScheduler.ACTION_REVIVE_SERVICE -> {
+                        FocusTimerService.restoreOrRevive(context)
                     }
                     SleepLockScheduler.ACTION_BEDTIME_TRIGGER -> {
-                        if (settings.enabled) {
-                            SleepLockScheduler.rescheduleAlarms(context, settings)
-                            val nightKey = settings.currentNightKey()
-                            if (settings.skipTonightKey != nightKey) {
+                        if (sleep.enabled) {
+                            SleepLockScheduler.rescheduleAlarms(context, sleep)
+                            val nightKey = sleep.currentNightKey()
+                            if (sleep.hardcoreMode || sleep.skipTonightKey != nightKey) {
                                 FocusTimerService.startSleepLock(context)
                             }
                         }
                     }
                     SleepLockScheduler.ACTION_WAKEUP_TRIGGER -> {
-                        SleepLockScheduler.rescheduleAlarms(context, settings)
+                        SleepLockScheduler.rescheduleAlarms(context, sleep)
                         FocusTimerService.stopSleepLockIfActive(context, isWakeup = true)
                     }
                     SleepLockScheduler.ACTION_TEMP_UNLOCK_END -> {
                         prefs.setSleepTempUnlockUntil(0L)
-                        if (settings.enabled && settings.isInSleepWindow()) {
+                        if (sleep.enabled && sleep.isInSleepWindow()) {
                             FocusTimerService.startSleepLock(context)
+                        }
+                    }
+                    SleepLockScheduler.ACTION_STUDY_NUDGE -> {
+                        if (anti.nudgeEnabled) {
+                            SleepLockScheduler.rescheduleStudyNudge(context, anti)
+                            val messages = anti.buildAllNudgeMessages()
+                            val msg = messages.random()
+                            postFunnyNudgeNotification(context, msg)
+
+                            // Scheme A: optionally auto-start focus lock at scheduled study time!
+                            val curPhase = FocusSessionManager.state.value.phase
+                            if (anti.nudgeAutoStartFocus &&
+                                (curPhase == FocusPhase.IDLE || curPhase == FocusPhase.GUARD_MONITOR)
+                            ) {
+                                FocusTimerService.startFocus(
+                                    context = context,
+                                    taskId = null,
+                                    subjectName = "定时督学",
+                                    taskTitle = msg,
+                                    studyMinutes = fullSettings.studyMinutes,
+                                    breakMinutes = fullSettings.breakMinutes,
+                                    strictMode = fullSettings.strictMode
+                                )
+                            }
                         }
                     }
                 }
