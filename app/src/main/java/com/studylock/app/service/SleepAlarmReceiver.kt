@@ -98,24 +98,36 @@ class SleepAlarmReceiver : BroadcastReceiver() {
                     SleepLockScheduler.ACTION_STUDY_NUDGE -> {
                         if (anti.nudgeEnabled) {
                             SleepLockScheduler.rescheduleStudyNudge(context, anti)
-                            val messages = anti.buildAllNudgeMessages()
-                            val msg = messages.random()
-                            postFunnyNudgeNotification(context, msg)
 
-                            // Scheme A: optionally auto-start focus lock at scheduled study time!
+                            // Skip disturbing the user if already studying, breaking, or in sleep lock
                             val curPhase = FocusSessionManager.state.value.phase
-                            if (anti.nudgeAutoStartFocus &&
-                                (curPhase == FocusPhase.IDLE || curPhase == FocusPhase.GUARD_MONITOR)
-                            ) {
-                                FocusTimerService.startFocus(
-                                    context = context,
-                                    taskId = null,
-                                    subjectName = "定时督学",
-                                    taskTitle = msg,
-                                    studyMinutes = fullSettings.studyMinutes,
-                                    breakMinutes = fullSettings.breakMinutes,
-                                    strictMode = fullSettings.strictMode
-                                )
+                            val saved = prefs.getPersistedSession()
+                            val nowWall = System.currentTimeMillis()
+                            val hasPersistedActiveStudy = saved != null &&
+                                (saved.phaseName == FocusPhase.STUDYING.name || saved.phaseName == FocusPhase.BREAKING.name) &&
+                                saved.endWallMs > nowWall
+                            val isAlreadyBusy = curPhase == FocusPhase.STUDYING ||
+                                curPhase == FocusPhase.BREAKING ||
+                                curPhase == FocusPhase.SLEEP_LOCK ||
+                                hasPersistedActiveStudy
+
+                            if (!isAlreadyBusy) {
+                                val messages = anti.buildAllNudgeMessages()
+                                val msg = messages.random()
+                                postFunnyNudgeNotification(context, msg)
+
+                                // Scheme A: optionally auto-start focus lock at scheduled study time!
+                                if (anti.nudgeAutoStartFocus) {
+                                    FocusTimerService.startFocus(
+                                        context = context,
+                                        taskId = null,
+                                        subjectName = "定时督学",
+                                        taskTitle = msg,
+                                        studyMinutes = fullSettings.studyMinutes,
+                                        breakMinutes = fullSettings.breakMinutes,
+                                        strictMode = fullSettings.strictMode
+                                    )
+                                }
                             }
                         }
                     }
